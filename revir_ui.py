@@ -1972,10 +1972,10 @@ class _UIContainer:
 			f'{_format_inline_md(label, escape_html=True)}</button></div>'
 		)
 
-	def text_input(self, label: str, value: str | None = "", *, max_chars: int | None = None, key: str | None = None, type: str = "default", help: str | None = None, placeholder: str | None = None, disabled: bool = False, label_visibility: str = "visible", on_change: Callable | None = None, args: tuple | None = None, kwargs: dict | None = None, numeric_only: str | None = None) -> str:
+	def text_input(self, label: str, value: str | None = "", *, max_chars: int | None = None, key: str | None = None, type: str = "default", help: str | None = None, placeholder: str | None = None, disabled: bool = False, label_visibility: str = "visible", on_change: Callable | None = None, args: tuple | None = None, kwargs: dict | None = None, numeric_only: str | None = None, suggestions: list[Any] | None = None) -> str:
 		if self._target_list is not None or self._is_sidebar:
 			with self:
-				return _root.text_input(label, value=value, max_chars=max_chars, key=key, type=type, help=help, placeholder=placeholder, disabled=disabled, label_visibility=label_visibility, on_change=on_change, args=args, kwargs=kwargs, numeric_only=numeric_only)
+				return _root.text_input(label, value=value, max_chars=max_chars, key=key, type=type, help=help, placeholder=placeholder, disabled=disabled, label_visibility=label_visibility, on_change=on_change, args=args, kwargs=kwargs, numeric_only=numeric_only, suggestions=suggestions)
 		ctx = _get_ctx()
 		norm_num_mode = str(numeric_only).strip().lower() if numeric_only else None
 		if norm_num_mode not in {"int", "int_signed", "decimal", "decimal_signed"}:
@@ -2006,6 +2006,27 @@ class _UIContainer:
 		max_attr = f' maxlength="{int(max_chars)}"' if max_chars else ""
 		esc_wid = html_lib.escape(wid, quote=True)
 		lbl = _label_html(label, label_visibility, help, html_for=f"inp_{wid}")
+
+		norm_sugs: list[dict[str, str]] = []
+		if suggestions and inp_type == "text" and not norm_num_mode and not disabled:
+			seen_sv: set[str] = set()
+			for sg in suggestions:
+				if isinstance(sg, dict):
+					sv = str(sg.get("value") or "").strip()
+					ss = str(sg.get("sub") or "").strip()
+				else:
+					sv = str(sg or "").strip()
+					ss = ""
+				if sv and sv not in seen_sv:
+					seen_sv.add(sv)
+					norm_sugs.append({"v": sv, "s": ss})
+
+		has_sug = bool(norm_sugs)
+		auto_attr = ' autocomplete="off"' if has_sug else ""
+		sug_data_attr = f' data-suggestions="{html_lib.escape(json.dumps(norm_sugs, ensure_ascii=False), quote=True)}"' if has_sug else ""
+		sug_focus_attr = f' onfocus="window.__revirFilterSuggest(this, \'{esc_wid}\')" onblur="window.__revirHideSuggestDelayed(\'{esc_wid}\')"' if has_sug else ""
+		sug_div_html = f'<div id="sug_{esc_wid}" class="revir-suggest-dropdown" style="display:none;"></div>' if has_sug else ""
+
 		if norm_num_mode:
 			imode_v = "numeric" if norm_num_mode.startswith("int") else "decimal"
 			num_attrs = f' inputmode="{imode_v}" data-num-mode="{norm_num_mode}"'
@@ -2013,16 +2034,24 @@ class _UIContainer:
 			onkeydown_js = f"if(!window.__revirFilterNumericKey(event, this, \'{norm_num_mode}\'))return false;if(event.key===\'Enter\'){{event.preventDefault();this.blur();}}"
 		else:
 			num_attrs = ""
-			oninput_js = f"window.__revirMarkDirty(\'{esc_wid}\', this.value)"
-			onkeydown_js = "if(event.key===\'Enter\'){event.preventDefault();this.blur();}"
+			sug_inp_call = f";window.__revirFilterSuggest(this, \'{esc_wid}\')" if has_sug else ""
+			sug_esc_call = f"if(event.key===\'Escape\'){{window.__revirHideSuggest(\'{esc_wid}\');}}" if has_sug else ""
+			enter_act = (
+				f"if(this.dataset&&this.dataset.form){{window.__revirHideSuggest(\'{esc_wid}\');window.__revirSubmitForm(this.dataset.form);}}else{{this.blur();}}"
+				if has_sug
+				else "if(this.dataset&&this.dataset.form){window.__revirSubmitForm(this.dataset.form);}else{this.blur();}"
+			)
+			oninput_js = f"window.__revirMarkDirty(\'{esc_wid}\', this.value){sug_inp_call}"
+			onkeydown_js = f"{sug_esc_call}if(event.key===\'Enter\'){{event.preventDefault();{enter_act}}}"
 		ctx.emit(
-			f'<div class="revir-field" data-widget="text_input">'
+			f'<div class="revir-field revir-suggest-wrap" data-widget="text_input">'
 			f'{lbl}'
-			f'<input id="inp_{esc_wid}" type="{inp_type}"{num_attrs} class="revir-input" data-key="{esc_wid}" data-kind="text"{in_form_attr} '
+			f'<input id="inp_{esc_wid}" type="{inp_type}"{num_attrs}{auto_attr} class="revir-input" data-key="{esc_wid}" data-kind="text"{in_form_attr}{sug_data_attr} '
 			f'aria-label="{html_lib.escape(label, quote=True)}" value="{html_lib.escape(cur_str, quote=True)}"{ph_attr}{dis_attr}{max_attr} '
-			f'oninput="{oninput_js}" '
+			f'oninput="{oninput_js}"{sug_focus_attr} '
 			f'onchange="window.__revirFieldChange(\'{esc_wid}\', this.value, this)" '
 			f'onkeydown="{onkeydown_js}"/>'
+			f'{sug_div_html}'
 			f'</div>'
 		)
 		return cur_str
@@ -3791,6 +3820,30 @@ html, body {
 }
 .revir-input:focus, .revir-textarea:focus { outline: none; border-color: var(--teal); box-shadow: 0 0 0 3px rgba(13,148,136,0.16); }
 .revir-textarea { resize: vertical; min-height: 76px; }
+.revir-suggest-wrap { position: relative; }
+.revir-suggest-dropdown {
+	position: fixed; z-index: 99995; background: var(--card-bg, #ffffff);
+	border: 1px solid var(--teal, #0f766e); border-radius: 9px;
+	box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18); max-height: 270px; overflow-y: auto;
+	padding: 4px;
+}
+.revir-suggest-hdr {
+	padding: 4px 9px 5px 9px; font-size: 0.73rem; font-weight: 700;
+	color: var(--text-muted, #64748b); border-bottom: 1px dashed var(--line, #e2e8f0);
+	margin-bottom: 3px;
+}
+.revir-suggest-item {
+	display: flex; justify-content: space-between; align-items: center; gap: 10px;
+	padding: 7px 10px; border-radius: 6px; cursor: pointer; font-size: 0.87rem;
+	color: var(--text-main, #0f172a); transition: background 0.12s;
+}
+.revir-suggest-item:hover { background: rgba(13, 148, 136, 0.11); }
+.revir-suggest-title { font-weight: 700; }
+.revir-suggest-sub {
+	font-size: 0.76rem; font-weight: 600; color: var(--teal, #0f766e);
+	background: rgba(13, 148, 136, 0.09); padding: 2px 7px; border-radius: 999px;
+	white-space: nowrap; flex-shrink: 0;
+}
 
 /* Checkbox, Toggle, Radio */
 .revir-check-wrap, .revir-toggle-wrap {
@@ -5864,6 +5917,121 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 
 	window.__revirMarkDirty = function(key, val) {
 		pendingInputs[key] = val;
+	};
+
+	function __revirTrFold(s) {
+		return String(s || "")
+			.replace(/İ/g, "i").replace(/I/g, "ı").toLowerCase()
+			.replace(/\u0307/g, "")
+			.replace(/[â]/g, "a").replace(/[î]/g, "i").replace(/[û]/g, "u")
+			.replace(/ç/g, "c").replace(/ğ/g, "g").replace(/ı/g, "i")
+			.replace(/ö/g, "o").replace(/ş/g, "s").replace(/ü/g, "u")
+			.trim();
+	}
+
+	function __revirEscHtml(s) {
+		return String(s || "")
+			.replace(/&/g, "&amp;").replace(/</g, "&lt;")
+			.replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+	}
+
+	window.__revirHideSuggest = function(key) {
+		var box = document.getElementById("sug_" + key);
+		if (box) box.style.display = "none";
+	};
+
+	window.__revirHideSuggestDelayed = function(key) {
+		setTimeout(function() { window.__revirHideSuggest(key); }, 180);
+	};
+
+	window.__revirPickSuggest = function(key, chosenVal) {
+		var inp = document.getElementById("inp_" + key);
+		window.__revirHideSuggest(key);
+		if (!inp) return;
+		inp.value = chosenVal;
+		window.__revirMarkDirty(key, chosenVal);
+		if (inp.dataset && inp.dataset.form) {
+			window.__revirSubmitForm(inp.dataset.form);
+		} else {
+			window.__revirFieldChange(key, chosenVal, inp);
+		}
+	};
+
+	window.__revirFilterSuggest = function(inpEl, key) {
+		if (!inpEl) return;
+		var box = document.getElementById("sug_" + key);
+		if (!box) return;
+		var list = inpEl.__parsedSuggestions;
+		if (!list) {
+			try { list = JSON.parse(inpEl.dataset.suggestions || "[]"); } catch (e) { list = []; }
+			inpEl.__parsedSuggestions = list;
+		}
+		if (!list || !list.length) { box.style.display = "none"; return; }
+		var q = __revirTrFold(inpEl.value);
+		var words = q ? q.split(/\s+/).filter(Boolean) : [];
+		var scored = [];
+		for (var i = 0; i < list.length; i++) {
+			var it = list[i];
+			var vf = __revirTrFold(it.v);
+			var sf = __revirTrFold(it.s);
+			var hay = vf + " " + sf;
+			if (!q) {
+				scored.push({ r: 5, it: it });
+				if (scored.length >= 12) break;
+			} else if (vf.indexOf(q) === 0) {
+				scored.push({ r: 0, it: it });
+			} else if (vf.indexOf(q) !== -1) {
+				scored.push({ r: 1, it: it });
+			} else if (hay.indexOf(q) !== -1) {
+				scored.push({ r: 2, it: it });
+			} else {
+				var okAll = true;
+				for (var w = 0; w < words.length; w++) {
+					if (hay.indexOf(words[w]) === -1) { okAll = false; break; }
+				}
+				if (okAll) scored.push({ r: 3, it: it });
+			}
+		}
+		if (q) {
+			scored.sort(function(a, b) { return a.r - b.r; });
+		}
+		var topHits = scored.slice(0, 12);
+		if (!topHits.length) {
+			box.style.display = "none";
+			return;
+		}
+		var hdrTxt = q ? ("🔎 Tahmin Edilen Yemekler (" + scored.length + " eşleşme)") : "🍽️ Önerilen Yemekler (Yazarak daraltın)";
+		var htmlParts = ['<div class="revir-suggest-hdr">' + hdrTxt + '</div>'];
+		for (var j = 0; j < topHits.length; j++) {
+			var h = topHits[j].it;
+			var subHtml = h.s ? ('<span class="revir-suggest-sub">' + __revirEscHtml(h.s) + '</span>') : '';
+			var safeKey = JSON.stringify(String(key)).replace(/"/g, "&quot;");
+			var safeVal = JSON.stringify(String(h.v)).replace(/"/g, "&quot;");
+			htmlParts.push(
+				'<div class="revir-suggest-item" onmousedown="event.preventDefault();window.__revirPickSuggest(' + safeKey + ',' + safeVal + ')">' +
+				'<span class="revir-suggest-title">🍽️ ' + __revirEscHtml(h.v) + '</span>' + subHtml +
+				'</div>'
+			);
+		}
+		box.innerHTML = htmlParts.join("");
+		var rect = inpEl.getBoundingClientRect();
+		var vw = window.innerWidth || 1200;
+		var vh = window.innerHeight || 800;
+		var wBox = Math.min(Math.max(rect.width, 280), vw - 20);
+		var leftBox = Math.max(10, Math.min(rect.left, vw - wBox - 10));
+		box.style.width = wBox + "px";
+		box.style.left = leftBox + "px";
+		var spaceBelow = vh - rect.bottom - 10;
+		if (spaceBelow < 160 && rect.top > spaceBelow) {
+			box.style.top = "auto";
+			box.style.bottom = (vh - rect.top + 4) + "px";
+			box.style.maxHeight = Math.max(120, Math.min(260, rect.top - 12)) + "px";
+		} else {
+			box.style.bottom = "auto";
+			box.style.top = (rect.bottom + 4) + "px";
+			box.style.maxHeight = Math.max(120, Math.min(270, spaceBelow)) + "px";
+		}
+		box.style.display = "block";
 	};
 
 	window.__revirFieldChange = function(key, val, el) {

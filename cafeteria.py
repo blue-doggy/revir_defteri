@@ -9284,9 +9284,113 @@ def open_dish_editor_dialog(ctx_api: dict[str, Any], dish_id: int) -> None:
 	_render_dish_editor_body(ctx_api, editing_dish=target, key_prefix="caf_dlg_d", in_dialog=True)
 
 
+def seed_default_meb_dishes_to_bank(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	*,
+	force_missing: bool = False,
+) -> int:
+	"""MEB Menü Planlama Rehberi (Tablo 1.4, Tablo 1.5 ve III. Grup) standart yemeklerini Yemekler Bankasına varsayılan olarak ekler."""
+	seed_flag_key = "cafeteria_default_meb_dishes_v1"
+	now_iso = datetime.now().isoformat(timespec="minutes")
+	added_count = 0
+
+	with connect_db_fn() as conn:
+		ensure_cafeteria_tables(conn)
+		if not force_missing:
+			try:
+				row_f = conn.execute("SELECT value FROM app_settings WHERE key=?", (seed_flag_key,)).fetchone()
+				if row_f and str(row_f["value"] or "").strip() == "1":
+					return 0
+			except Exception:
+				pass
+
+		existing_rows = conn.execute("SELECT name, external_food_id FROM cafeteria_dishes").fetchall()
+		existing_folds = {_tr_fold(r["name"]) for r in existing_rows if r["name"]}
+		existing_ext = {str(r["external_food_id"] or "").strip() for r in existing_rows if str(r["external_food_id"] or "").strip()}
+
+		for it in fls.load_local_tr_foods():
+			if not it.get("default_in_bank", True):
+				continue
+			nm = str(it.get("name") or "").strip()
+			ext_id = str(it.get("external_id") or "").strip()
+			nm_f = _tr_fold(nm)
+			if not nm or nm_f in existing_folds or (ext_id and ext_id in existing_ext):
+				continue
+
+			port_g = max(1.0, round(_safe_float(it.get("default_portion_g"), 200.0), 1))
+			factor = port_g / 100.0
+			k100 = max(0.0, _safe_float(it.get("kcal_100g"), 0.0))
+			c100 = max(0.0, _safe_float(it.get("carbs_100g"), 0.0))
+			p100 = max(0.0, _safe_float(it.get("protein_100g"), 0.0))
+			f100 = max(0.0, _safe_float(it.get("fat_100g"), 0.0))
+			tot_kcal = round(k100 * factor, 1)
+			tot_carb = round(c100 * factor, 1)
+			tot_prot = round(p100 * factor, 1)
+			tot_fat = round(f100 * factor, 1)
+
+			cat_s = str(it.get("category_hint") or "Ana Yemek").strip()
+			if cat_s not in DISH_CATEGORIES:
+				cat_s = infer_dish_category_from_name(nm)
+
+			als_norm: list[str] = []
+			for al_r in (it.get("allergens") or []):
+				na = _normalize_allergen_label(al_r)
+				if na and na not in als_norm:
+					als_norm.append(na)
+
+			m_grp = str(it.get("menu_group") or "").strip()
+			s_grp = str(it.get("sub_group") or "").strip()
+			ing_sum = str(it.get("ingredients_summary") or "").strip()
+			notes_parts = [p for p in (f"{m_grp} — {s_grp}".strip(" —"), ing_sum) if p]
+			notes_s = " · ".join(notes_parts)
+
+			conn.execute(
+				"""INSERT INTO cafeteria_dishes(
+					name, category, portion_g, total_kcal, carbs_g, protein_g, fat_g,
+					allergens_json, recipe_notes, source, created_at, updated_at,
+					external_food_id, kcal_100g, carbs_100g, protein_100g, fat_100g, brand_or_origin
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+				(
+					nm,
+					cat_s,
+					port_g,
+					tot_kcal,
+					tot_carb,
+					tot_prot,
+					tot_fat,
+					json.dumps(als_norm, ensure_ascii=False),
+					notes_s,
+					"default_meb",
+					now_iso,
+					now_iso,
+					ext_id,
+					round(k100, 1),
+					round(c100, 1),
+					round(p100, 1),
+					round(f100, 1),
+					f"{m_grp} · {s_grp}".strip(" ·"),
+				),
+			)
+			existing_folds.add(nm_f)
+			if ext_id:
+				existing_ext.add(ext_id)
+			added_count += 1
+
+		try:
+			conn.execute(
+				"INSERT INTO app_settings(key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value='1'",
+				(seed_flag_key,),
+			)
+		except Exception:
+			pass
+
+	return added_count
+
+
 def _render_tab_dishes(ctx_api: dict[str, Any]) -> None:
 	connect_db_fn = ctx_api["connect_db"]
 	is_on, api_key, model = ctx_api["_get_active_gemini_config"]()
+	seed_default_meb_dishes_to_bank(connect_db_fn, force_missing=False)
 
 	ui.markdown("### 🍲 Kayıtlı Yemekler Bankası, AI Malzeme/Kalori & Alerjen Çözümleyici")
 	ui.caption("Yeni yemek ekleyin veya aşağıdaki **Kayıtlı Yemekler Listesi** tablosunda yemek adına tıklayarak pop-up düzenleme ekranını açın.")
@@ -9296,7 +9400,7 @@ def _render_tab_dishes(ctx_api: dict[str, Any]) -> None:
 	dishes = get_all_dishes(connect_db_fn)
 	dish_map = {f"{d['name']} ({d['category']} · {d['total_kcal']:g} kcal)": d for d in dishes}
 
-	top_c1, top_c2 = ui.columns([2.2, 1.0], vertical_alignment="center")
+	top_c1, top_c2, top_c3 = ui.columns([2.0, 1.0, 1.05], vertical_alignment="bottom")
 	with top_c1:
 		edit_choices = ["➕ Yeni Yemek Ekle"] + list(dish_map.keys())
 		picked_lbl = ui.selectbox("Düzenlenecek veya Eklenecek Yemek", edit_choices, key="caf_dish_picker")
@@ -9304,6 +9408,23 @@ def _render_tab_dishes(ctx_api: dict[str, Any]) -> None:
 	with top_c2:
 		if editing_dish and ui.button("🪟 Seçili Yemeği Pop-up'ta Aç", type="secondary", use_container_width=True, key="caf_btn_open_popup_dish"):
 			open_dish_editor_dialog(ctx_api, int(editing_dish["id"]))
+	with top_c3:
+		if ui.button(
+			"📥 Standart Yemekleri Tamamla",
+			type="secondary",
+			use_container_width=True,
+			key="caf_btn_restore_meb_dishes",
+			help="MEB Beslenme Rehberi I., II. ve III. Grup standart yemeklerinden eksik olanları Yemekler Bankasına ekler.",
+		):
+			restored_n = seed_default_meb_dishes_to_bank(connect_db_fn, force_missing=True)
+			if callable(ctx_api.get("clear_all_data_caches")):
+				ctx_api["clear_all_data_caches"]()
+			ui.session_state["caf_dish_toast"] = (
+				f"✅ {restored_n} eksik standart yemek Yemekler Bankasına eklendi."
+				if restored_n > 0
+				else "ℹ️ Tüm standart grup yemekleri zaten Yemekler Bankasında kayıtlı."
+			)
+			ui.rerun()
 
 	with ui.container(border=True):
 		_render_dish_editor_body(ctx_api, editing_dish=editing_dish, key_prefix="caf_d", in_dialog=False)
@@ -9387,118 +9508,101 @@ def _render_tab_dishes(ctx_api: dict[str, Any]) -> None:
 
 
 def _render_tab_food_library(ctx_api: dict[str, Any]) -> None:
-	"""📚 Çoklu kaynak Yemek & Besin Kütüphanesi ve tek tıkla Yemekhane Listesine aktarım sekmesi."""
+	"""📚 %100 Yerel Türk Mutfağı & MEB Beslenme Rehberi Yemek Kütüphanesi ve Yemekhane Listesine aktarım sekmesi."""
 	connect_db_fn = ctx_api["connect_db"]
-	get_cfg_fn = ctx_api.get("get_app_settings")
-	save_cfg_fn = ctx_api.get("save_app_settings")
 	mask_fn = ctx_api.get("mask_kvkk_value") or (lambda v, *_: str(v or ""))
-	app_cfg = get_cfg_fn() if callable(get_cfg_fn) else {}
 
-	ui.markdown("### 📚 Ulusal & Uluslararası Yemek ve Besin Kütüphanesi")
+	all_local_catalog = fls.load_local_tr_foods()
+
+	ui.markdown(f"### 📚 Türk Mutfağı & MEB Beslenme Rehberi Yemek Kütüphanesi ({len(all_local_catalog)} Kayıt)")
 	ui.caption(
-		"Yerel Türk Mutfağı reçeteleri, Open Food Facts ve USDA FoodData Central kaynaklarından yemek/besin arayın; "
-		"kalori, karbonhidrat, protein, yağ ve 14 alerjen bilgilerini inceleyip tek tıkla Yemekhane Listesine ekleyin."
+		"MEB / Kurum Beslenme Planlama Rehberi **I. Grup (1. Kap)**, **II. Grup (2. Kap)**, **III. Grup (Salata, Komposto, Meyve, Tatlı)** "
+		"ve kahvaltılık Türk yemeklerinin tamamı çevrimdışı olarak dahildir. Yemek adını yazarken açılan **tahmin ön gösteriminden** seçebilir veya filtreleyip tek tıkla Yemekhane Listesine ekleyebilirsiniz."
 	)
 
 	if ui.session_state.get("caf_flib_flash_ok"):
 		ui.success(ui.session_state.pop("caf_flib_flash_ok"))
 
-	with ui.expander("🔑 Harici Veri Kaynağı (USDA FoodData Central API) Ayarı", expanded=False):
-		cur_usda_key = str(app_cfg.get("usda_fdc_api_key") or "").strip()
-		uk_c1, uk_c2 = ui.columns([2.4, 1.0], vertical_alignment="bottom")
-		with uk_c1:
-			new_usda_key = ui.text_input(
-				"USDA FDC API Anahtarı (Opsiyonel)",
-				value=cur_usda_key,
-				placeholder="Boş bırakılırsa DEMO_KEY kullanılır",
-				key="caf_flib_usda_key_inp",
-			)
-		with uk_c2:
-			if ui.button("💾 Anahtarı Kaydet", key="caf_flib_btn_save_usda", use_container_width=True):
-				if callable(save_cfg_fn):
-					save_cfg_fn({"usda_fdc_api_key": str(new_usda_key or "").strip()})
-					if callable(ctx_api.get("clear_all_data_caches")):
-						ctx_api["clear_all_data_caches"]()
-					ui.success("✅ USDA API anahtarı kaydedildi.")
-					ui.rerun()
+	suggest_options = [
+		{
+			"value": it["name"],
+			"sub": f"{it.get('sub_group') or it['category_hint']} · {it['kcal_100g']:g} kcal/100g",
+		}
+		for it in all_local_catalog
+	]
 
 	with ui.form("caf_food_lib_search_form", clear_on_submit=False, border=True):
-		sf_c1, sf_c2, sf_c3 = ui.columns([2.0, 1.5, 0.9], vertical_alignment="bottom")
+		sf_c1, sf_c2, sf_c3 = ui.columns([2.6, 0.85, 0.75], vertical_alignment="bottom")
 		with sf_c1:
 			q_text = ui.text_input(
 				"🔎 Yemek veya Besin Adı",
-				placeholder="Örn: Mercimek çorbası, nohut, yogurt, chicken, tam buğday ekmek...",
+				placeholder="Yemek adı yazmaya başlayın (örn: Kuzu, Köfte, Tarhana, Zeytinyağlı, Sütlaç, Komposto)...",
 				key="caf_flib_query",
+				suggestions=suggest_options,
+				help="Yazmaya başladığınızda tahmin edilen yemeklerin ön gösterimi otomatik açılır; listeden tıklayarak doğrudan seçebilirsiniz.",
 			)
 		with sf_c2:
-			sel_sources = ui.multiselect(
-				"🌐 Veri Kaynakları",
-				["local", "off", "usda"],
-				default=["local", "off", "usda"],
-				format_func=lambda s: fls.SOURCE_LABELS.get(s, s),
-				key="caf_flib_sources",
-			)
-		with sf_c3:
 			submitted = ui.form_submit_button("🔍 Kütüphanede Ara", type="primary", use_container_width=True)
+		with sf_c3:
+			reset_clicked = ui.form_submit_button("↺ Tümünü Göster", type="secondary", use_container_width=True)
 
-	if "caf_flib_results" not in ui.session_state:
-		init_res = fls.search_food_library(connect_db_fn, "", sources=["local"], limit_per_source=40)
-		ui.session_state["caf_flib_results"] = init_res.get("items") or []
-		ui.session_state["caf_flib_warnings"] = init_res.get("warnings") or []
+	if reset_clicked:
+		ui.session_state["caf_flib_query"] = ""
+		q_text = ""
 
-	if submitted:
-		q_clean = str(q_text or "").strip()
-		eff_srcs = list(sel_sources or ["local"])
-		has_ext = any(s in ("off", "usda") for s in eff_srcs)
-		if has_ext and len(q_clean) < 2:
-			ui.warning("Harici veri tabanlarında (Open Food Facts / USDA) arama yapmak için en az 2 harf girin. Yerel kütüphane sonuçları gösteriliyor.")
-			res_s = fls.search_food_library(connect_db_fn, q_clean, sources=["local"], limit_per_source=40)
-		else:
-			with ui.spinner("Besin veri tabanları taranıyor..."):
-				res_s = fls.search_food_library(
-					connect_db_fn,
-					q_clean,
-					sources=eff_srcs,
-					usda_api_key=str(app_cfg.get("usda_fdc_api_key") or "").strip(),
-					limit_per_source=20,
-				)
+	if "caf_flib_results" not in ui.session_state or submitted or reset_clicked:
+		q_clean = "" if reset_clicked else str(q_text or "").strip()
+		res_s = fls.search_food_library(connect_db_fn, q_clean, limit=500)
 		ui.session_state["caf_flib_results"] = res_s.get("items") or []
-		ui.session_state["caf_flib_warnings"] = res_s.get("warnings") or []
-
-	for w_msg in (ui.session_state.get("caf_flib_warnings") or []):
-		ui.warning(str(w_msg))
+		if q_clean and res_s.get("items"):
+			first_it = res_s["items"][0]
+			ui.session_state["caf_flib_picked_lbl"] = f"{first_it['name']} — {first_it.get('sub_group') or first_it['category_hint']} ({first_it['kcal_100g']:g} kcal/100g)"
 
 	all_results: list[dict[str, Any]] = list(ui.session_state.get("caf_flib_results") or [])
 	if not all_results:
-		ui.info("Arama kriterlerinize uygun yemek veya besin bulunamadı.")
+		ui.info("Aradığınız ifadeye uygun yemek veya besin bulunamadı. '↺ Tümünü Göster' butonuna basarak tüm yerel yemekleri listeleyebilirsiniz.")
 		return
 
-	flt_c1, flt_c2 = ui.columns(2)
+	flt_c1, flt_c2, flt_c3 = ui.columns(3)
 	with flt_c1:
-		flt_cat = ui.selectbox("📂 Kategori Filtresi", ["Tümü"] + DISH_CATEGORIES, key="caf_flib_flt_cat")
+		grp_opts = ["Tümü"] + [g for g in fls.MENU_GROUP_ORDER if any(x.get("menu_group") == g for x in all_results)]
+		flt_grp = ui.selectbox("🗂️ Menü Grubu (Kap)", grp_opts, key="caf_flib_flt_grp")
 	with flt_c2:
-		src_opts = ["Tümü"] + sorted({str(x.get("source_label") or "") for x in all_results if x.get("source_label")})
-		flt_src = ui.selectbox("🌐 Kaynak Filtresi", src_opts, key="caf_flib_flt_src")
+		sub_pool = [
+			str(x.get("sub_group") or "")
+			for x in all_results
+			if x.get("sub_group") and (flt_grp == "Tümü" or x.get("menu_group") == flt_grp)
+		]
+		sub_opts = ["Tümü"] + list(dict.fromkeys(sub_pool))
+		if ui.session_state.get("caf_flib_flt_sub") not in sub_opts:
+			ui.session_state["caf_flib_flt_sub"] = "Tümü"
+		flt_sub = ui.selectbox("🍲 Yemek Alt Grubu", sub_opts, key="caf_flib_flt_sub")
+	with flt_c3:
+		flt_cat = ui.selectbox("📂 Kategori Filtresi", ["Tümü"] + DISH_CATEGORIES, key="caf_flib_flt_cat")
 
 	filtered_items = [
 		it for it in all_results
-		if (flt_cat == "Tümü" or it.get("category_hint") == flt_cat)
-		and (flt_src == "Tümü" or it.get("source_label") == flt_src)
+		if (flt_grp == "Tümü" or it.get("menu_group") == flt_grp)
+		and (flt_sub == "Tümü" or it.get("sub_group") == flt_sub)
+		and (flt_cat == "Tümü" or it.get("category_hint") == flt_cat)
 	]
 	if not filtered_items:
-		ui.info("Seçili kategori/kaynak filtresine uyan kayıt bulunamadı.")
+		ui.info("Seçili grup/kategori filtresine uyan kayıt bulunamadı.")
 		return
 
 	existing_dishes = get_all_dishes(connect_db_fn)
 	existing_folds = {_tr_fold(d.get("name")) for d in existing_dishes}
 	existing_ext_ids = {str(d.get("external_food_id") or "").strip() for d in existing_dishes if str(d.get("external_food_id") or "").strip()}
 
+	ui.caption(f"📋 Toplam **{len(filtered_items)}** yerel Türk yemeği/besini gösteriliyor (Satıra tıklayarak aşağıda detayını açabilirsiniz).")
+
 	df_lib = pd.DataFrame([
 		{
 			"ext_id": str(it.get("external_id") or ""),
 			"Yemek / Besin Adı": str(it.get("name") or ""),
-			"Kaynak": str(it.get("source_label") or ""),
+			"Alt Grup": str(it.get("sub_group") or ""),
 			"Kategori": str(it.get("category_hint") or ""),
+			"Porsiyon (g)": float(it.get("default_portion_g") or 100.0),
 			"100g Kalori (kcal)": float(it.get("kcal_100g") or 0.0),
 			"100g Karb (g)": float(it.get("carbs_100g") or 0.0),
 			"100g Protein (g)": float(it.get("protein_100g") or 0.0),
@@ -9523,7 +9627,7 @@ def _render_tab_food_library(ctx_api: dict[str, Any]) -> None:
 		column_config={"ext_id": None},
 	)
 
-	item_labels = [f"{it['name']} — {it['source_label']} ({it['kcal_100g']:g} kcal/100g)" for it in filtered_items]
+	item_labels = [f"{it['name']} — {it.get('sub_group') or it['category_hint']} ({it['kcal_100g']:g} kcal/100g)" for it in filtered_items]
 	sel_rows = getattr(tbl_ev.selection, "rows", []) or []
 	if sel_rows and 0 <= int(sel_rows[0]) < len(item_labels):
 		ui.session_state["caf_flib_picked_lbl"] = item_labels[int(sel_rows[0])]
@@ -9543,10 +9647,10 @@ def _render_tab_food_library(ctx_api: dict[str, Any]) -> None:
 
 	with ui.container(border=True):
 		ui.markdown(f"#### 🍽️ {html.escape(sel_item['name'])}")
-		brand_info = f" · {sel_item['brand_or_origin']}" if sel_item.get("brand_or_origin") else ""
-		ui.caption(f"{sel_item['source_label']}{brand_info}")
+		grp_info = f"{sel_item.get('menu_group') or ''} · {sel_item.get('sub_group') or sel_item['category_hint']}".strip(" ·")
+		ui.caption(f"🇹🇷 Yerel Türk Mutfağı & Kurum Beslenme Rehberi · {grp_info}")
 		if sel_item.get("ingredients_summary"):
-			ui.caption(f"🧾 **İçindekiler / Not:** {sel_item['ingredients_summary']}")
+			ui.caption(f"🧾 **Standart İçerik / Malzemeler:** {sel_item['ingredients_summary']}")
 
 		ed_c1, ed_c2, ed_c3 = ui.columns([1.8, 1.2, 1.0])
 		with ed_c1:
@@ -9563,7 +9667,7 @@ def _render_tab_food_library(ctx_api: dict[str, Any]) -> None:
 				"⚖️ Yemekhane Porsiyon Gramajı (g)",
 				min_value=5.0,
 				max_value=2000.0,
-				value=float(sel_item.get("default_portion_g") or 100.0),
+				value=float(sel_item.get("default_portion_g") or 200.0),
 				step=10.0,
 				key=f"caf_flib_port_{ext_key}",
 			)
@@ -13643,10 +13747,11 @@ def clean_name_valid(val: Any) -> bool:
 
 
 def render_cafeteria_management_page(ctx_api: dict[str, Any]) -> None:
-	"""🍽️ Yemekhane Yönetimi ana sayfasını 5 sekme ile oluşturur."""
+	"""🍽️ Yemekhane Yönetimi ana sayfasını 6 sekme ile oluşturur ve standart yemekleri varsayılan olarak hazırlar."""
 	connect_db_fn = ctx_api["connect_db"]
 	with connect_db_fn() as conn:
 		ensure_cafeteria_tables(conn)
+	seed_default_meb_dishes_to_bank(connect_db_fn, force_missing=False)
 
 	app_cfg = ctx_api["get_app_settings"]()
 	ym_opts, cur_ym = _month_options(connect_db_fn)

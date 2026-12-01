@@ -2987,112 +2987,69 @@ MİKTAR | BİRİM | MALIN CİNSİ | FİYAT | TUTAR
         self.assertNotIn("Traceback", json.dumps(out_cur_wk, ensure_ascii=False))
         self.assertEqual(revir_ui.session_state.get("caf_print_sel_weeks_2026-10"), [0])
 
-    def test_food_library_usda_off_local_allergens_and_import_to_cafeteria(self):
-        import urllib.error
+    def test_local_turkish_food_library_autocomplete_and_default_meb_dishes_bank(self):
         import food_library_service as fls
 
-        # 1. Local Turkish library check
-        loc_res = fls.search_food_library(self.connect, "mercimek", sources=["local"])
-        self.assertTrue(loc_res["ok"])
-        self.assertGreaterEqual(loc_res["counts"]["local"], 1)
-        self.assertTrue(any("Mercimek Çorbası" in x["name"] for x in loc_res["items"]))
+        # 1. Full local Turkish dataset (all Table 1.4, Table 1.5, III. Grup & breakfast items)
+        full_res = fls.search_food_library(self.connect, "")
+        self.assertTrue(full_res["ok"])
+        all_items = full_res["items"]
+        self.assertGreaterEqual(len(all_items), 155)
+        all_names = {x["name"] for x in all_items}
+        for expected_dish in (
+            "Kuzu / Koyun Haşlama",
+            "İslim Kebabı",
+            "Kadınbudu Köfte",
+            "Hünkârbeğendi",
+            "Etli Nohut",
+            "Fırında Balık",
+            "Etli Yaprak Sarma",
+            "Tarhana Çorba",
+            "Talaş Böreği",
+            "Şehriyeli Pirinç Pilavı",
+            "Zeytinyağlı Kuru Fasulye (Pilaki)",
+            "İmambayıldı",
+            "Fırın Makarna",
+            "Çoban Salata",
+            "Kuru Erik Hoşafı",
+            "Fasulye Piyazı",
+            "Kemalpaşa Tatlısı",
+            "Fırın Sütlaç",
+            "Tahin Helva",
+            "Kabak Tatlısı",
+            "Aşure",
+            "Pelte",
+        ):
+            self.assertIn(expected_dish, all_names)
 
-        # 2. USDA FoodData Central JSON parsing (nutrientId 1008, 1005, 1003, 1004)
-        usda_payload = {
-            "foods": [
-                {
-                    "fdcId": 172421,
-                    "description": "Chickpea Stew",
-                    "foodCategory": "Legumes",
-                    "servingSize": 200,
-                    "servingSizeUnit": "g",
-                    "ingredients": "Chickpeas, wheat flour, tomato",
-                    "foodNutrients": [
-                        {"nutrientId": 1008, "nutrientNumber": "208", "value": 164.0},
-                        {"nutrientId": 1005, "nutrientNumber": "205", "value": 27.4},
-                        {"nutrientId": 1003, "nutrientNumber": "203", "value": 8.9},
-                        {"nutrientId": 1004, "nutrientNumber": "204", "value": 2.6},
-                    ],
-                }
-            ]
-        }
-        with mock.patch.object(fls, "_http_get_json", return_value=usda_payload):
-            usda_items, usda_err = fls.search_usda_foods("chickpea", api_key="TEST_KEY", connect_db_fn=self.connect)
-        self.assertIsNone(usda_err)
-        self.assertEqual(len(usda_items), 1)
-        u0 = usda_items[0]
-        self.assertEqual(u0["external_id"], "usda:172421")
-        self.assertAlmostEqual(u0["kcal_100g"], 164.0, places=1)
-        self.assertAlmostEqual(u0["carbs_100g"], 27.4, places=1)
-        self.assertAlmostEqual(u0["protein_100g"], 8.9, places=1)
-        self.assertAlmostEqual(u0["fat_100g"], 2.6, places=1)
-        self.assertIn("Gluten (Buğday/Arpa)", u0["allergens"])
+        # 2. Default MEB dishes seeded into Yemekler Bankası idempotently
+        seeded_first = caf.seed_default_meb_dishes_to_bank(self.connect, force_missing=False)
+        self.assertGreaterEqual(seeded_first, 145)
+        seeded_second = caf.seed_default_meb_dishes_to_bank(self.connect, force_missing=False)
+        self.assertEqual(seeded_second, 0)
+        bank_names = {d["name"] for d in caf.get_all_dishes(self.connect)}
+        self.assertIn("Kuzu / Koyun Haşlama", bank_names)
+        self.assertIn("Zeytinyağlı Kuru Fasulye (Pilaki)", bank_names)
+        self.assertIn("Kuru Erik Hoşafı", bank_names)
+        self.assertIn("Pelte", bank_names)
 
-        # 3. Open Food Facts JSON parsing with None nutriments & allergen translation + User-Agent check
-        off_payload = {
-            "products": [
-                {
-                    "code": "8690504015505",
-                    "product_name_tr": "Sütlü Bisküvi",
-                    "brands": "Test Gıda",
-                    "serving_quantity": 50,
-                    "allergens_tags": ["en:gluten", "en:milk"],
-                    "nutriments": {
-                        "energy-kcal_100g": 450.0,
-                        "carbohydrates_100g": 68.0,
-                        "proteins_100g": None,
-                        "fat_100g": 16.0,
-                    },
-                }
-            ]
-        }
-        captured_headers = {}
-
-        def _fake_off_get(url, *, headers, timeout=8):
-            captured_headers.update(headers)
-            return off_payload
-
-        with mock.patch.object(fls, "_http_get_json", side_effect=_fake_off_get):
-            off_items, off_err = fls.search_openfoodfacts_foods("biskuvi", connect_db_fn=self.connect)
-        self.assertIsNone(off_err)
-        self.assertIn("User-Agent", captured_headers)
-        self.assertIn("OkulRevirDefteri", captured_headers["User-Agent"])
-        self.assertEqual(len(off_items), 1)
-        o0 = off_items[0]
-        self.assertEqual(o0["protein_100g"], 0.0)
-        self.assertEqual(o0["kcal_100g"], 450.0)
-        self.assertIn("Gluten (Buğday/Arpa)", o0["allergens"])
-        self.assertIn("Süt ve Süt Ürünleri (Laktoz)", o0["allergens"])
-
-        # 4. Network error resilience: URLError -> no crash, Turkish warning + local results returned
-        with mock.patch.object(fls, "_http_get_json", side_effect=urllib.error.URLError("offline")):
-            res_net = fls.search_food_library(self.connect, "mercimek", sources=["local", "off", "usda"])
-        self.assertTrue(res_net["ok"])
-        self.assertGreaterEqual(len(res_net["warnings"]), 2)
-        self.assertGreaterEqual(res_net["counts"]["local"], 1)
-
-        # 5. Import to cafeteria_dishes with portion scaling (250g = 2.5x) & duplicate guard
+        # 3. Import non-default item (e.g. Tam Buğday Ekmeği) with portion scaling & duplicate guard
+        ekmek_item = next(x for x in all_items if x["name"] == "Tam Buğday Ekmeği")
         imp_ok = caf.import_library_food_to_cafeteria(
             self.connect,
-            u0,
-            portion_g=250.0,
-            category="Ana Yemek",
-            custom_name="Nohut Yahnisi",
-            extra_allergens=u0["allergens"],
+            ekmek_item,
+            portion_g=100.0,
+            category="Ekmek / Diğer",
             overwrite_existing=False,
         )
         self.assertTrue(imp_ok["ok"])
         self.assertEqual(imp_ok["status"], "inserted")
-        self.assertAlmostEqual(imp_ok["total_kcal"], 410.0, places=1)
-        self.assertAlmostEqual(imp_ok["carbs_g"], 68.5, places=1)
-        all_d = caf.get_all_dishes(self.connect)
-        self.assertTrue(any(d["name"] == "Nohut Yahnisi" for d in all_d))
+        self.assertAlmostEqual(imp_ok["total_kcal"], 247.0, places=1)
 
         imp_dup = caf.import_library_food_to_cafeteria(
             self.connect,
-            u0,
-            portion_g=250.0,
-            custom_name="Nohut Yahnisi",
+            ekmek_item,
+            portion_g=100.0,
             overwrite_existing=False,
         )
         self.assertFalse(imp_dup["ok"])
@@ -3100,16 +3057,15 @@ MİKTAR | BİRİM | MALIN CİNSİ | FİYAT | TUTAR
 
         imp_upd = caf.import_library_food_to_cafeteria(
             self.connect,
-            u0,
-            portion_g=300.0,
-            custom_name="Nohut Yahnisi",
+            ekmek_item,
+            portion_g=50.0,
             overwrite_existing=True,
         )
         self.assertTrue(imp_upd["ok"])
         self.assertEqual(imp_upd["status"], "updated")
-        self.assertAlmostEqual(imp_upd["total_kcal"], 492.0, places=1)
+        self.assertAlmostEqual(imp_upd["total_kcal"], 123.5, places=1)
 
-        # 6. Headless UI render of _render_tab_food_library
+        # 4. Headless UI render: NO foreign sources / NO USDA API setting + live autocomplete suggestions present
         ctx_fl = {
             "connect_db": self.connect,
             "get_app_settings": persantil.get_app_settings,
@@ -3121,8 +3077,12 @@ MİKTAR | BİRİM | MALIN CİNSİ | FİYAT | TUTAR
         out_fl = revir_ui.run_action_headless(lambda: caf._render_tab_food_library(ctx_fl), {"action": "render"})
         fl_html = str(out_fl.get("main_html") or "")
         self.assertNotIn("Traceback", fl_html)
-        self.assertIn("Ulusal &amp; Uluslararası Yemek ve Besin Kütüphanesi", fl_html)
-        self.assertIn("Kütüphanede Ara", fl_html)
+        self.assertIn("Türk Mutfağı &amp; MEB Beslenme Rehberi Yemek Kütüphanesi", fl_html)
+        self.assertNotIn("USDA", fl_html)
+        self.assertNotIn("Open Food Facts", fl_html)
+        self.assertNotIn("Harici Veri Kaynağı", fl_html)
+        self.assertIn("revir-suggest-dropdown", fl_html)
+        self.assertIn("data-suggestions=", fl_html)
 
 
 if __name__ == "__main__":
