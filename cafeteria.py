@@ -24,6 +24,7 @@ from typing import Any, Callable
 
 import pandas as pd
 
+import food_library_service as fls
 import gemini_assistant as gai
 import insulin_diabetes as idm
 import revir_ui as ui
@@ -1282,6 +1283,14 @@ def ensure_cafeteria_tables(connection: sqlite3.Connection) -> None:
 			created_at TEXT NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS idx_caf_cash_ym_date ON cafeteria_cash_ledger(year_month, tx_date);
+
+		CREATE TABLE IF NOT EXISTS cafeteria_food_library_cache (
+			cache_key TEXT PRIMARY KEY,
+			source TEXT NOT NULL,
+			query_text TEXT NOT NULL,
+			response_json TEXT NOT NULL,
+			fetched_at TEXT NOT NULL
+		);
 		"""
 	)
 	diner_cols = {row["name"] for row in connection.execute("PRAGMA table_info(cafeteria_diners)")}
@@ -1307,6 +1316,19 @@ def ensure_cafeteria_tables(connection: sqlite3.Connection) -> None:
 		connection.execute("ALTER TABLE cafeteria_menu_plans ADD COLUMN alt_menu_note TEXT DEFAULT ''")
 	if "planned_portions" not in mplan_cols:
 		connection.execute("ALTER TABLE cafeteria_menu_plans ADD COLUMN planned_portions INTEGER NOT NULL DEFAULT 0")
+	dish_cols = {row["name"] for row in connection.execute("PRAGMA table_info(cafeteria_dishes)")}
+	if "external_food_id" not in dish_cols:
+		connection.execute("ALTER TABLE cafeteria_dishes ADD COLUMN external_food_id TEXT DEFAULT ''")
+	if "kcal_100g" not in dish_cols:
+		connection.execute("ALTER TABLE cafeteria_dishes ADD COLUMN kcal_100g REAL NOT NULL DEFAULT 0.0")
+	if "carbs_100g" not in dish_cols:
+		connection.execute("ALTER TABLE cafeteria_dishes ADD COLUMN carbs_100g REAL NOT NULL DEFAULT 0.0")
+	if "protein_100g" not in dish_cols:
+		connection.execute("ALTER TABLE cafeteria_dishes ADD COLUMN protein_100g REAL NOT NULL DEFAULT 0.0")
+	if "fat_100g" not in dish_cols:
+		connection.execute("ALTER TABLE cafeteria_dishes ADD COLUMN fat_100g REAL NOT NULL DEFAULT 0.0")
+	if "brand_or_origin" not in dish_cols:
+		connection.execute("ALTER TABLE cafeteria_dishes ADD COLUMN brand_or_origin TEXT DEFAULT ''")
 
 
 # ==============================================================================
@@ -1691,6 +1713,138 @@ def get_all_dishes(connect_db_fn: Callable[[], sqlite3.Connection]) -> list[dict
 		out.append(d)
 	out.sort(key=lambda item: ui.tr_alpha_sort_key(item.get("name")))
 	return out
+
+
+def find_existing_cafeteria_dish(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	dish_name: str,
+	external_food_id: str = "",
+) -> dict[str, Any] | None:
+	"""Yemekhane listesinde aynı harici kimlik (external_food_id) veya Türkçe duyarsız aynı adla kayıtlı yemek var mı kontrol eder."""
+	clean_nm = re.sub(r"\s+", " ", str(dish_name or "").strip())
+	ext_id = str(external_food_id or "").strip()
+	target_fold = _tr_fold(clean_nm)
+	with connect_db_fn() as conn:
+		ensure_cafeteria_tables(conn)
+		rows = conn.execute("SELECT * FROM cafeteria_dishes").fetchall()
+	if ext_id:
+		for r in rows:
+			d = dict(r)
+			if str(d.get("external_food_id") or "").strip() == ext_id:
+				try:
+					d["allergens"] = json.loads(d.get("allergens_json") or "[]")
+				except Exception:
+					d["allergens"] = []
+				return d
+	if target_fold:
+		for r in rows:
+			d = dict(r)
+			if _tr_fold(d.get("name")) == target_fold:
+				try:
+					d["allergens"] = json.loads(d.get("allergens_json") or "[]")
+				except Exception:
+					d["allergens"] = []
+				return d
+	return None
+
+
+def import_library_food_to_cafeteria(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	library_item: dict[str, Any],
+	*,
+	portion_g: float,
+	category: str = "",
+	custom_name: str = "",
+	extra_allergens: list[str] | None = None,
+	overwrite_existing: bool = False,
+) -> dict[str, Any]:
+	"""Yemek Kütüphanesinden seçilen yemeği porsiyon gramajına göre oranlayarak cafeteria_dishes tablosuna kaydeder."""
+	final_name = re.sub(r"\s+", " ", str(custom_name or library_item.get("name") or "").strip())
+	if not final_name:
+		return {"ok": False, "status": "invalid", "error": "Yemek adı boş bırakılamaz.", "dish_id": 0}
+
+	ext_id = str(library_item.get("external_id") or "").strip()
+	existing = find_existing_cafeteria_dish(connect_db_fn, final_name, ext_id)
+	if existing is not None and not overwrite_existing:
+		return {
+			"ok": False,
+			"status": "duplicate",
+			"existing_dish": existing,
+			"dish_id": int(existing["id"]),
+			"error": f"'{existing['name']}' adlı yemek zaten Yemekhane Listesinde kayıtlı.",
+		}
+
+	eff_portion = max(1.0, round(_safe_float(portion_g, 100.0), 1))
+	factor = eff_portion / 100.0
+	k100 = max(0.0, _safe_float(library_item.get("kcal_100g"), 0.0))
+	c100 = max(0.0, _safe_float(library_item.get("carbs_100g"), 0.0))
+	p100 = max(0.0, _safe_float(library_item.get("protein_100g"), 0.0))
+	f100 = max(0.0, _safe_float(library_item.get("fat_100g"), 0.0))
+
+	tot_kcal = round(k100 * factor, 1)
+	tot_carb = round(c100 * factor, 1)
+	tot_prot = round(p100 * factor, 1)
+	tot_fat = round(f100 * factor, 1)
+
+	merged_allergens: list[str] = []
+	seen_als: set[str] = set()
+	raw_als = list(library_item.get("allergens") or []) if extra_allergens is None else list(extra_allergens)
+	for al_raw in raw_als:
+		norm_al = _normalize_allergen_label(al_raw)
+		if norm_al and norm_al not in seen_als:
+			seen_als.add(norm_al)
+			merged_allergens.append(norm_al)
+
+	eff_cat = str(category or "").strip()
+	if eff_cat not in DISH_CATEGORIES:
+		eff_cat = infer_dish_category_from_name(final_name)
+
+	src_code = str(library_item.get("source_code") or "library_local").strip()
+	src_label = str(library_item.get("source_label") or "Yemek Kütüphanesi").strip()
+	brand_s = str(library_item.get("brand_or_origin") or "").strip()
+	notes_s = (
+		f"Kaynak: {src_label}"
+		+ (f" ({brand_s})" if brand_s else "")
+		+ f" · 100g baz: {k100:g} kcal, {c100:g}g Karb, {p100:g}g Prot, {f100:g}g Yağ"
+	)
+
+	saved_id = upsert_dish_with_ingredients(
+		connect_db_fn,
+		dish_id=int(existing["id"]) if existing is not None else None,
+		name=final_name,
+		category=eff_cat,
+		portion_g=eff_portion,
+		ingredients=[],
+		protein_g=tot_prot,
+		fat_g=tot_fat,
+		manual_kcal=tot_kcal,
+		manual_carbs_g=tot_carb,
+		extra_allergens=merged_allergens,
+		recipe_notes=notes_s,
+		source=src_code,
+	)
+
+	with connect_db_fn() as conn:
+		ensure_cafeteria_tables(conn)
+		conn.execute(
+			"""UPDATE cafeteria_dishes
+			   SET external_food_id=?, kcal_100g=?, carbs_100g=?, protein_100g=?, fat_g=?, fat_100g=?, brand_or_origin=?
+			   WHERE id=?""",
+			(ext_id, round(k100, 1), round(c100, 1), round(p100, 1), tot_fat, round(f100, 1), brand_s, int(saved_id)),
+		)
+
+	return {
+		"ok": True,
+		"status": "updated" if existing is not None else "inserted",
+		"dish_id": int(saved_id),
+		"name": final_name,
+		"portion_g": eff_portion,
+		"total_kcal": tot_kcal,
+		"carbs_g": tot_carb,
+		"protein_g": tot_prot,
+		"fat_g": tot_fat,
+		"allergens": merged_allergens,
+	}
 
 
 def delete_dish_by_id(connect_db_fn: Callable[[], sqlite3.Connection], dish_id: int) -> None:
@@ -9232,6 +9386,285 @@ def _render_tab_dishes(ctx_api: dict[str, Any]) -> None:
 			open_dish_editor_dialog(ctx_api, clicked_did)
 
 
+def _render_tab_food_library(ctx_api: dict[str, Any]) -> None:
+	"""📚 Çoklu kaynak Yemek & Besin Kütüphanesi ve tek tıkla Yemekhane Listesine aktarım sekmesi."""
+	connect_db_fn = ctx_api["connect_db"]
+	get_cfg_fn = ctx_api.get("get_app_settings")
+	save_cfg_fn = ctx_api.get("save_app_settings")
+	mask_fn = ctx_api.get("mask_kvkk_value") or (lambda v, *_: str(v or ""))
+	app_cfg = get_cfg_fn() if callable(get_cfg_fn) else {}
+
+	ui.markdown("### 📚 Ulusal & Uluslararası Yemek ve Besin Kütüphanesi")
+	ui.caption(
+		"Yerel Türk Mutfağı reçeteleri, Open Food Facts ve USDA FoodData Central kaynaklarından yemek/besin arayın; "
+		"kalori, karbonhidrat, protein, yağ ve 14 alerjen bilgilerini inceleyip tek tıkla Yemekhane Listesine ekleyin."
+	)
+
+	if ui.session_state.get("caf_flib_flash_ok"):
+		ui.success(ui.session_state.pop("caf_flib_flash_ok"))
+
+	with ui.expander("🔑 Harici Veri Kaynağı (USDA FoodData Central API) Ayarı", expanded=False):
+		cur_usda_key = str(app_cfg.get("usda_fdc_api_key") or "").strip()
+		uk_c1, uk_c2 = ui.columns([2.4, 1.0], vertical_alignment="bottom")
+		with uk_c1:
+			new_usda_key = ui.text_input(
+				"USDA FDC API Anahtarı (Opsiyonel)",
+				value=cur_usda_key,
+				placeholder="Boş bırakılırsa DEMO_KEY kullanılır",
+				key="caf_flib_usda_key_inp",
+			)
+		with uk_c2:
+			if ui.button("💾 Anahtarı Kaydet", key="caf_flib_btn_save_usda", use_container_width=True):
+				if callable(save_cfg_fn):
+					save_cfg_fn({"usda_fdc_api_key": str(new_usda_key or "").strip()})
+					if callable(ctx_api.get("clear_all_data_caches")):
+						ctx_api["clear_all_data_caches"]()
+					ui.success("✅ USDA API anahtarı kaydedildi.")
+					ui.rerun()
+
+	with ui.form("caf_food_lib_search_form", clear_on_submit=False, border=True):
+		sf_c1, sf_c2, sf_c3 = ui.columns([2.0, 1.5, 0.9], vertical_alignment="bottom")
+		with sf_c1:
+			q_text = ui.text_input(
+				"🔎 Yemek veya Besin Adı",
+				placeholder="Örn: Mercimek çorbası, nohut, yogurt, chicken, tam buğday ekmek...",
+				key="caf_flib_query",
+			)
+		with sf_c2:
+			sel_sources = ui.multiselect(
+				"🌐 Veri Kaynakları",
+				["local", "off", "usda"],
+				default=["local", "off", "usda"],
+				format_func=lambda s: fls.SOURCE_LABELS.get(s, s),
+				key="caf_flib_sources",
+			)
+		with sf_c3:
+			submitted = ui.form_submit_button("🔍 Kütüphanede Ara", type="primary", use_container_width=True)
+
+	if "caf_flib_results" not in ui.session_state:
+		init_res = fls.search_food_library(connect_db_fn, "", sources=["local"], limit_per_source=40)
+		ui.session_state["caf_flib_results"] = init_res.get("items") or []
+		ui.session_state["caf_flib_warnings"] = init_res.get("warnings") or []
+
+	if submitted:
+		q_clean = str(q_text or "").strip()
+		eff_srcs = list(sel_sources or ["local"])
+		has_ext = any(s in ("off", "usda") for s in eff_srcs)
+		if has_ext and len(q_clean) < 2:
+			ui.warning("Harici veri tabanlarında (Open Food Facts / USDA) arama yapmak için en az 2 harf girin. Yerel kütüphane sonuçları gösteriliyor.")
+			res_s = fls.search_food_library(connect_db_fn, q_clean, sources=["local"], limit_per_source=40)
+		else:
+			with ui.spinner("Besin veri tabanları taranıyor..."):
+				res_s = fls.search_food_library(
+					connect_db_fn,
+					q_clean,
+					sources=eff_srcs,
+					usda_api_key=str(app_cfg.get("usda_fdc_api_key") or "").strip(),
+					limit_per_source=20,
+				)
+		ui.session_state["caf_flib_results"] = res_s.get("items") or []
+		ui.session_state["caf_flib_warnings"] = res_s.get("warnings") or []
+
+	for w_msg in (ui.session_state.get("caf_flib_warnings") or []):
+		ui.warning(str(w_msg))
+
+	all_results: list[dict[str, Any]] = list(ui.session_state.get("caf_flib_results") or [])
+	if not all_results:
+		ui.info("Arama kriterlerinize uygun yemek veya besin bulunamadı.")
+		return
+
+	flt_c1, flt_c2 = ui.columns(2)
+	with flt_c1:
+		flt_cat = ui.selectbox("📂 Kategori Filtresi", ["Tümü"] + DISH_CATEGORIES, key="caf_flib_flt_cat")
+	with flt_c2:
+		src_opts = ["Tümü"] + sorted({str(x.get("source_label") or "") for x in all_results if x.get("source_label")})
+		flt_src = ui.selectbox("🌐 Kaynak Filtresi", src_opts, key="caf_flib_flt_src")
+
+	filtered_items = [
+		it for it in all_results
+		if (flt_cat == "Tümü" or it.get("category_hint") == flt_cat)
+		and (flt_src == "Tümü" or it.get("source_label") == flt_src)
+	]
+	if not filtered_items:
+		ui.info("Seçili kategori/kaynak filtresine uyan kayıt bulunamadı.")
+		return
+
+	existing_dishes = get_all_dishes(connect_db_fn)
+	existing_folds = {_tr_fold(d.get("name")) for d in existing_dishes}
+	existing_ext_ids = {str(d.get("external_food_id") or "").strip() for d in existing_dishes if str(d.get("external_food_id") or "").strip()}
+
+	df_lib = pd.DataFrame([
+		{
+			"ext_id": str(it.get("external_id") or ""),
+			"Yemek / Besin Adı": str(it.get("name") or ""),
+			"Kaynak": str(it.get("source_label") or ""),
+			"Kategori": str(it.get("category_hint") or ""),
+			"100g Kalori (kcal)": float(it.get("kcal_100g") or 0.0),
+			"100g Karb (g)": float(it.get("carbs_100g") or 0.0),
+			"100g Protein (g)": float(it.get("protein_100g") or 0.0),
+			"100g Yağ (g)": float(it.get("fat_100g") or 0.0),
+			"Alerjenler": " · ".join(format_allergen_badge(a) for a in (it.get("allergens") or [])) or "—",
+			"Yemekhane Durumu": (
+				"✅ Kayıtlı"
+				if (str(it.get("external_id") or "").strip() in existing_ext_ids or _tr_fold(it.get("name")) in existing_folds)
+				else "➕ Eklenebilir"
+			),
+		}
+		for it in filtered_items
+	])
+
+	tbl_ev = ui.dataframe(
+		df_lib,
+		hide_index=True,
+		use_container_width=True,
+		on_select="rerun",
+		selection_mode="single-row",
+		key="caf_flib_table",
+		column_config={"ext_id": None},
+	)
+
+	item_labels = [f"{it['name']} — {it['source_label']} ({it['kcal_100g']:g} kcal/100g)" for it in filtered_items]
+	sel_rows = getattr(tbl_ev.selection, "rows", []) or []
+	if sel_rows and 0 <= int(sel_rows[0]) < len(item_labels):
+		ui.session_state["caf_flib_picked_lbl"] = item_labels[int(sel_rows[0])]
+		ui.clear_dataframe_selection("caf_flib_table")
+
+	if ui.session_state.get("caf_flib_picked_lbl") not in item_labels:
+		ui.session_state["caf_flib_picked_lbl"] = item_labels[0]
+
+	picked_lbl = ui.selectbox(
+		"🍽️ Detayını İncelemek İstediğiniz Yemeği Seçin",
+		item_labels,
+		key="caf_flib_picked_lbl",
+	)
+	sel_idx = item_labels.index(picked_lbl) if picked_lbl in item_labels else 0
+	sel_item = filtered_items[sel_idx]
+	ext_key = re.sub(r"[^a-zA-Z0-9_]", "_", str(sel_item.get("external_id") or "item"))[:40]
+
+	with ui.container(border=True):
+		ui.markdown(f"#### 🍽️ {html.escape(sel_item['name'])}")
+		brand_info = f" · {sel_item['brand_or_origin']}" if sel_item.get("brand_or_origin") else ""
+		ui.caption(f"{sel_item['source_label']}{brand_info}")
+		if sel_item.get("ingredients_summary"):
+			ui.caption(f"🧾 **İçindekiler / Not:** {sel_item['ingredients_summary']}")
+
+		ed_c1, ed_c2, ed_c3 = ui.columns([1.8, 1.2, 1.0])
+		with ed_c1:
+			custom_dish_name = ui.text_input(
+				"📝 Yemekhane Listesine Kaydedilecek Ad",
+				value=sel_item["name"],
+				key=f"caf_flib_name_{ext_key}",
+			)
+		with ed_c2:
+			cat_idx = DISH_CATEGORIES.index(sel_item["category_hint"]) if sel_item.get("category_hint") in DISH_CATEGORIES else 1
+			picked_cat = ui.selectbox("📂 Kategori", DISH_CATEGORIES, index=cat_idx, key=f"caf_flib_cat_{ext_key}")
+		with ed_c3:
+			portion_val = ui.number_input(
+				"⚖️ Yemekhane Porsiyon Gramajı (g)",
+				min_value=5.0,
+				max_value=2000.0,
+				value=float(sel_item.get("default_portion_g") or 100.0),
+				step=10.0,
+				key=f"caf_flib_port_{ext_key}",
+			)
+
+		factor = max(0.0, float(portion_val or 100.0)) / 100.0
+		m_kcal = round(float(sel_item.get("kcal_100g") or 0.0) * factor, 1)
+		m_carb = round(float(sel_item.get("carbs_100g") or 0.0) * factor, 1)
+		m_prot = round(float(sel_item.get("protein_100g") or 0.0) * factor, 1)
+		m_fat = round(float(sel_item.get("fat_100g") or 0.0) * factor, 1)
+
+		mc1, mc2, mc3, mc4 = ui.columns(4)
+		with mc1:
+			ui.metric("🔥 Kalori", f"{m_kcal:g} kcal", delta=f"100g'da {sel_item['kcal_100g']:g} kcal", delta_color="off")
+		with mc2:
+			ui.metric("🥖 Karbonhidrat", f"{m_carb:g} g", delta=f"100g'da {sel_item['carbs_100g']:g} g", delta_color="off")
+		with mc3:
+			ui.metric("🥩 Protein", f"{m_prot:g} g", delta=f"100g'da {sel_item['protein_100g']:g} g", delta_color="off")
+		with mc4:
+			ui.metric("🫒 Yağ", f"{m_fat:g} g", delta=f"100g'da {sel_item['fat_100g']:g} g", delta_color="off")
+
+		valid_tr_als = [a for a in TR_ALLERGEN_OPTIONS if a]
+		def_als = [a for a in (sel_item.get("allergens") or []) if a in valid_tr_als]
+		edited_als = ui.multiselect(
+			"⚠️ Alerjen Etiketleri (Düzenlenebilir)",
+			valid_tr_als,
+			default=def_als,
+			key=f"caf_flib_als_{ext_key}",
+		)
+		if edited_als:
+			badges_s = " · ".join(format_allergen_badge(a) for a in edited_als)
+			ui.markdown(f"**Tespit Edilen Alerjenler:** {badges_s}")
+			school_hits = match_allergens_against_school(connect_db_fn, edited_als)
+			if school_hits:
+				hit_names = ", ".join(mask_fn(h.get("full_name") or "", "name") for h in school_hits[:4])
+				ui.warning(f"🚨 Okulda bu alerjen(ler)e duyarlı **{len(school_hits)}** kişi kayıtlı: {hit_names}")
+		else:
+			ui.caption("✅ Bilinen 14 Ana Alerjen Tespit Edilmedi")
+
+		existing_match = find_existing_cafeteria_dish(connect_db_fn, custom_dish_name, sel_item["external_id"])
+		if existing_match is None:
+			if ui.button("➕ Yemekhane Listesine Ekle", type="primary", use_container_width=True, key=f"caf_flib_btn_add_{ext_key}"):
+				res_imp = import_library_food_to_cafeteria(
+					connect_db_fn,
+					sel_item,
+					portion_g=portion_val,
+					category=picked_cat,
+					custom_name=custom_dish_name,
+					extra_allergens=edited_als,
+					overwrite_existing=False,
+				)
+				if res_imp.get("ok"):
+					if callable(ctx_api.get("clear_all_data_caches")):
+						ctx_api["clear_all_data_caches"]()
+					ui.session_state["caf_flib_flash_ok"] = (
+						f"✅ '{res_imp['name']}' ({res_imp['portion_g']:g}g · {res_imp['total_kcal']:g} kcal · {res_imp['carbs_g']:g}g Karb) Yemekhane Listesine eklendi!"
+					)
+					ui.toast(f"✅ {res_imp['name']} yemekhane listesine eklendi.")
+					ui.rerun()
+				else:
+					ui.error(str(res_imp.get("error") or "Kayıt eklenemedi."))
+		else:
+			ui.info(
+				f"ℹ️ Bu yemek Yemekhane Listesinde zaten kayıtlı: **{existing_match['name']}** "
+				f"({existing_match['portion_g']:g}g · {existing_match['total_kcal']:g} kcal · {existing_match['carbs_g']:g}g Karb)."
+			)
+			ov_c1, ov_c2 = ui.columns([1.4, 1.0], vertical_alignment="center")
+			with ov_c1:
+				overwrite_chk = ui.checkbox(
+					"Mevcut yemekhane kaydının besin ve porsiyon değerlerini bu kayıtla güncelle",
+					value=False,
+					key=f"caf_flib_ovw_{ext_key}",
+				)
+			with ov_c2:
+				if ui.button(
+					"🔄 Mevcut Yemekhane Kaydını Güncelle",
+					type="secondary",
+					disabled=not overwrite_chk,
+					use_container_width=True,
+					key=f"caf_flib_btn_upd_{ext_key}",
+				):
+					res_upd = import_library_food_to_cafeteria(
+						connect_db_fn,
+						sel_item,
+						portion_g=portion_val,
+						category=picked_cat,
+						custom_name=custom_dish_name,
+						extra_allergens=edited_als,
+						overwrite_existing=True,
+					)
+					if res_upd.get("ok"):
+						if callable(ctx_api.get("clear_all_data_caches")):
+							ctx_api["clear_all_data_caches"]()
+						ui.session_state["caf_flib_flash_ok"] = (
+							f"✅ '{res_upd['name']}' ({res_upd['portion_g']:g}g · {res_upd['total_kcal']:g} kcal) güncellendi!"
+						)
+						ui.toast(f"🔄 {res_upd['name']} güncellendi.")
+						ui.rerun()
+					else:
+						ui.error(str(res_upd.get("error") or "Kayıt güncellenemedi."))
+
+
 def _render_meal_slot_manager_expander(
 	ctx_api: dict[str, Any],
 	app_cfg: dict[str, str],
@@ -13228,12 +13661,14 @@ def render_cafeteria_management_page(ctx_api: dict[str, Any]) -> None:
 	tabs = ui.tabs([
 		"🗓️ Menü Planlayıcı & A4 Çıktı",
 		"🍲 Yemekler Bankası & AI Malzeme",
+		"📚 Yemek Kütüphanesi",
 		"🚚 Gelen Ürün & Giderler",
 		"💵 Yemek Yiyenler & Kasa",
 		"⚙️ Yemekhane Ayarları & Excel",
 	], lazy=True)
 	tabs.render(0, lambda: _render_tab_menu_planner(ctx_api, sel_ym, app_cfg, ym_opts))
 	tabs.render(1, lambda: _render_tab_dishes(ctx_api))
-	tabs.render(2, lambda: _render_tab_purchases_and_expenses(ctx_api, sel_ym, app_cfg))
-	tabs.render(3, lambda: _render_tab_diners_and_cash(ctx_api, sel_ym, app_cfg))
-	tabs.render(4, lambda: _render_tab_settings_and_exports(ctx_api, sel_ym, app_cfg))
+	tabs.render(2, lambda: _render_tab_food_library(ctx_api))
+	tabs.render(3, lambda: _render_tab_purchases_and_expenses(ctx_api, sel_ym, app_cfg))
+	tabs.render(4, lambda: _render_tab_diners_and_cash(ctx_api, sel_ym, app_cfg))
+	tabs.render(5, lambda: _render_tab_settings_and_exports(ctx_api, sel_ym, app_cfg))
