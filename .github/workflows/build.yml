@@ -26,7 +26,7 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            label: Windows x64 (.exe Kurulum)
+            label: Windows x64 (.exe Kurulum & .msix Microsoft Store)
             artifact_name: revir-defteri-windows
           - os: macos-latest
             label: macOS Apple Silicon arm64 (.dmg)
@@ -80,6 +80,16 @@ jobs:
           $appExe = "dist\RevirDefteri\RevirDefteri.exe"
           if (-not (Test-Path $appExe)) {
             Write-Error "PyInstaller çıktısı bulunamadı: $appExe"
+            exit 1
+          }
+
+          # 0. Microsoft Store (.msix) Paketini Üret (Partner Center paketi kendi sertifikasıyla imzalar)
+          Write-Host "Microsoft Store MSIX güncelleme paketi üretiliyor (v$env:APP_VERSION.0)..."
+          python build_msix.py --skip-pyinstaller
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $msixPath = "installer\RevirDefteri_Store_v$env:APP_VERSION.msix"
+          if (-not (Test-Path $msixPath)) {
+            Write-Error "Beklenen Microsoft Store MSIX dosyası üretilemedi: $msixPath"
             exit 1
           }
 
@@ -172,6 +182,7 @@ jobs:
           Write-Host "İmza Durumu: $($sigInfo.Status) | İmzalayan: $($sigInfo.SignerCertificate.Subject)"
 
           Copy-Item -Path $setupPath -Destination "release_assets\" -Force
+          Copy-Item -Path $msixPath -Destination "release_assets\" -Force
           Get-ChildItem "release_assets"
 
       - name: macOS .app Entitlements ile İmzala ve .dmg Paketini Oluştur
