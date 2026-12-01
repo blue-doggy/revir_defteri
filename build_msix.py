@@ -440,6 +440,12 @@ def pack_msix(makeappx_exe: Path, staging_dir: Path, output_msix: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+	for _stream in (sys.stdout, sys.stderr):
+		if hasattr(_stream, "reconfigure"):
+			try:
+				_stream.reconfigure(encoding="utf-8", errors="replace")
+			except Exception:
+				pass
 	parser = argparse.ArgumentParser(description="Okul Revir Defteri — Microsoft Store MSIX Paketleyici")
 	parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH, help="msix_config.json dosya yolu")
 	parser.add_argument("--skip-pyinstaller", action="store_true", help="Mevcut dist/RevirDefteri klasörünü kullan")
