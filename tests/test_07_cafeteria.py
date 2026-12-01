@@ -2835,6 +2835,158 @@ MİKTAR | BİRİM | MALIN CİNSİ | FİYAT | TUTAR
         self.assertEqual(revir_ui.session_state["t_mix_bp"], "120")
         self.assertEqual(revir_ui.session_state["t_num_dia"], "80")
 
+    def test_a4_multi_week_selection_list_modes_and_jpg_export(self):
+        from PIL import Image
+
+        d_w1 = caf.upsert_dish_with_ingredients(
+            self.connect,
+            name="Mercimek Çorbası (1.Hft)",
+            category="Çorba",
+            ingredients=[{"ingredient_name": "Kırmızı Mercimek", "amount": 55, "unit": "g", "kcal_portion": 195, "carbs_portion_g": 29}],
+        )
+        d_w2 = caf.upsert_dish_with_ingredients(
+            self.connect,
+            name="Nohut Yemeği (2.Hft)",
+            category="Ana Yemek",
+            ingredients=[{"ingredient_name": "Nohut", "amount": 75, "unit": "g", "kcal_portion": 310, "carbs_portion_g": 42}],
+        )
+        d_w3 = caf.upsert_dish_with_ingredients(
+            self.connect,
+            name="Fırın Tavuk (3.Hft)",
+            category="Ana Yemek",
+            ingredients=[{"ingredient_name": "Tavuk", "amount": 120, "unit": "g", "kcal_portion": 280, "carbs_portion_g": 4, "allergen_tag": "Süt"}],
+        )
+
+        # Plan 1 day in Week 1 (2026-10-01), Week 2 (2026-10-05), and Week 3 (2026-10-12)
+        caf.upsert_menu_plan_slot(self.connect, plan_date="2026-10-01", meal_slot="Öğle Yemeği", dish_ids=[d_w1])
+        caf.upsert_menu_plan_slot(self.connect, plan_date="2026-10-05", meal_slot="Öğle Yemeği", dish_ids=[d_w2])
+        caf.upsert_menu_plan_slot(self.connect, plan_date="2026-10-12", meal_slot="Öğle Yemeği", dish_ids=[d_w3])
+
+        tiny_png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        meta = {
+            "school_name": "Cumhuriyet Fen Lisesi",
+            "cafeteria_school_logo_b64": tiny_png,
+            "nurse_name": "Hemşire Selin Demir",
+            "principal_name": "Müdür Hakan Yıldız",
+        }
+
+        # 1. Multi-week selection [0, 2] -> includes Week 1 & Week 3, excludes Week 2, preserves true week numbers (1. Hft & 3. Hft)
+        h_flat = caf.build_menu_a4_html(
+            self.connect,
+            year_month="2026-10",
+            selected_week_indices=[0, 2],
+            week_list_mode="flat",
+            school_meta=meta,
+        )
+        self.assertIn("Mercimek Çorbası (1.Hft)", h_flat)
+        self.assertIn("Fırın Tavuk (3.Hft)", h_flat)
+        self.assertNotIn("Nohut Yemeği (2.Hft)", h_flat)
+        self.assertIn("1. ve 3. Hafta", h_flat)
+        self.assertIn("1. Hft", h_flat)
+        self.assertIn("3. Hft", h_flat)
+        self.assertEqual(h_flat.count("<table>"), 1)
+        self.assertIn("📸 JPG Kaydet", h_flat)
+
+        # 2. Week-grouped list mode ("grouped_weeks") -> separate week header banners + separate tables per week
+        h_grp = caf.build_menu_a4_html(
+            self.connect,
+            year_month="2026-10",
+            selected_week_indices=[0, 2],
+            week_list_mode="grouped_weeks",
+            school_meta=meta,
+        )
+        self.assertEqual(h_grp.count("<div class='week-group-block'>"), 2)
+        self.assertEqual(h_grp.count("<table>"), 2)
+        self.assertIn("1. HAFTA", h_grp)
+        self.assertIn("3. HAFTA", h_grp)
+
+        docx_grp = caf.build_menu_a4_docx(
+            self.connect,
+            year_month="2026-10",
+            selected_week_indices=[0, 2],
+            week_list_mode="grouped_weeks",
+            school_meta=meta,
+        )
+        docx_grp_txt = _extract_docx_all_text(docx_grp)
+        self.assertIn("1. HAFTA", docx_grp_txt)
+        self.assertIn("3. HAFTA", docx_grp_txt)
+        self.assertIn("Mercimek Çorbası (1.Hft)", docx_grp_txt)
+        self.assertIn("Fırın Tavuk (3.Hft)", docx_grp_txt)
+        self.assertNotIn("Nohut Yemeği (2.Hft)", docx_grp_txt)
+
+        # 3. Separate A4 page per week ("page_per_week") -> 2 distinct .a4-sheet pages
+        h_ppw = caf.build_menu_a4_html(
+            self.connect,
+            year_month="2026-10",
+            selected_week_indices=[0, 2],
+            week_list_mode="page_per_week",
+            school_meta=meta,
+        )
+        self.assertEqual(h_ppw.count("<div class='a4-sheet'>"), 2)
+
+        # 4. Offline High-DPI JPG screenshot export across modes
+        jpg_grp = caf.build_menu_a4_jpg(
+            self.connect,
+            year_month="2026-10",
+            selected_week_indices=[0, 2],
+            week_list_mode="grouped_weeks",
+            school_meta=meta,
+        )
+        self.assertTrue(jpg_grp.startswith(b"\xff\xd8\xff"))
+        im_grp = Image.open(io.BytesIO(jpg_grp))
+        self.assertEqual(im_grp.mode, "RGB")
+        self.assertGreater(im_grp.width, 1200)
+        self.assertGreater(im_grp.height, 1700)
+
+        jpg_ppw = caf.build_menu_a4_jpg(
+            self.connect,
+            year_month="2026-10",
+            selected_week_indices=[0, 2],
+            week_list_mode="page_per_week",
+            school_meta=meta,
+        )
+        im_ppw = Image.open(io.BytesIO(jpg_ppw))
+        self.assertGreater(im_ppw.height, im_grp.height + 1500)
+
+        jpg_grid = caf.build_menu_a4_jpg(
+            self.connect,
+            year_month="2026-10",
+            layout_mode="weekly_grid",
+            school_meta=meta,
+        )
+        im_grid = Image.open(io.BytesIO(jpg_grid))
+        self.assertGreater(im_grid.width, 1700)  # Landscape A4
+
+        # 5. UI Headless render & quick-week filter buttons in A4 Studio tab
+        ctx_ui = {
+            "connect_db": self.connect,
+            "get_app_settings": persantil.get_app_settings,
+            "save_app_settings": persantil.save_app_settings,
+            "_get_active_gemini_config": lambda: (False, "", "gemini-3-flash-preview"),
+            "mask_kvkk_value": persantil.mask_kvkk_value,
+            "clear_all_data_caches": persantil.clear_all_data_caches,
+            "is_section_visible": persantil.is_section_visible,
+        }
+        revir_ui.reset_session()
+        out_studio = revir_ui.run_action_headless(
+            lambda: caf._render_tab_menu_planner(ctx_ui, "2026-10", persantil.get_app_settings()),
+            {"action": "render"},
+        )
+        st_html = str(out_studio.get("main_html") or "")
+        self.assertIn("Çıktıya Alınacak Haftalar", st_html)
+        self.assertIn("Liste Görünüm Şekli", st_html)
+        self.assertIn("Düz Yukarıdan Aşağıya İnen Liste", st_html)
+        self.assertIn("Hafta Hafta Ayrılmış Listeler", st_html)
+        self.assertIn("A4 Önizlemeyi Ekran Fotoğrafı Kaydet (.jpg)", st_html)
+        self.assertIn("Önizlemeyi JPG Olarak Kaydet (.jpg)", st_html)
+
+        out_cur_wk = revir_ui.run_action_headless(
+            lambda: caf._render_tab_menu_planner(ctx_ui, "2026-10", persantil.get_app_settings()),
+            {"action": "click", "key": "caf_btn_print_cur_wk"},
+        )
+        self.assertNotIn("Traceback", json.dumps(out_cur_wk, ensure_ascii=False))
+        self.assertEqual(revir_ui.session_state.get("caf_print_sel_weeks_2026-10"), [0])
+
 
 if __name__ == "__main__":
     unittest.main()

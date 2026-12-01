@@ -85,6 +85,12 @@ A4_ORIENTATION_MODES: dict[str, str] = {
 	"landscape": "Yatay A4 (297×210 mm)",
 }
 
+A4_WEEK_LIST_MODES: dict[str, str] = {
+	"flat": "⬇️ Düz Yukarıdan Aşağıya İnen Liste",
+	"grouped_weeks": "🗂️ Hafta Hafta Ayrılmış Listeler",
+	"page_per_week": "📄 Her Hafta Ayrı A4 Sayfasında",
+}
+
 DISH_CATEGORIES: list[str] = [
 	"Çorba",
 	"Ana Yemek",
@@ -3095,7 +3101,10 @@ def _build_week_day_style_map(
 		else:
 			day_seq_in_week += 1
 
-		eff_wk_idx = max(0, int(start_week_idx) + cur_wk_pos)
+		if d.get("month_week_idx") is not None:
+			eff_wk_idx = max(0, int(d["month_week_idx"]))
+		else:
+			eff_wk_idx = max(0, int(start_week_idx) + cur_wk_pos)
 		pal = get_week_palette_pair(eff_wk_idx, color_tone=color_tone)
 		is_dark = (day_seq_in_week % 2 == 1)
 		bg_hex = pal["dark"] if is_dark else pal["light"]
@@ -3257,6 +3266,66 @@ def _split_slots_into_a4_pages(
 	return pages
 
 
+def _group_days_into_week_blocks(
+	days_seq: list[dict[str, Any]],
+	day_styles: dict[str, dict[str, Any]],
+	plans: dict[tuple[str, str], dict[str, Any]],
+	slots: list[str],
+	yy: int,
+	mm: int,
+) -> list[dict[str, Any]]:
+	"""Gün dizisini ISO hafta bloklarına ayırır; hafta başlığı, tarih aralığı, öğün sayısı ve vurgu renklerini döndürür."""
+	blocks: list[list[dict[str, Any]]] = []
+	cur_days: list[dict[str, Any]] = []
+	cur_key: tuple[int, int] | None = None
+	for d in days_seq:
+		d_iso = str(d.get("date_iso") or "")[:10]
+		if not d_iso:
+			continue
+		try:
+			ic = date.fromisoformat(d_iso).isocalendar()
+			wk_k = (int(ic[0]), int(ic[1]))
+		except Exception:
+			wk_k = (0, int(d.get("iso_week") or 0))
+		if cur_key is None or wk_k != cur_key:
+			if cur_days:
+				blocks.append(cur_days)
+			cur_days = [d]
+			cur_key = wk_k
+		else:
+			cur_days.append(d)
+	if cur_days:
+		blocks.append(cur_days)
+
+	out: list[dict[str, Any]] = []
+	for idx_b, b_days in enumerate(blocks):
+		d0, d1 = b_days[0], b_days[-1]
+		st0 = day_styles.get(d0["date_iso"], {})
+		wk_num = int(st0.get("week_num") or (idx_b + 1))
+		rng_tr = f"{d0['day_num']:02d}.{mm:02d}.{yy} – {d1['day_num']:02d}.{mm:02d}.{yy}"
+		m_cnt = sum(
+			1 for d in b_days for sl in slots
+			if plans.get((d["date_iso"], sl)) and plans[(d["date_iso"], sl)].get("dish_names")
+		)
+		l_hex = str(st0.get("light_hex") or "#F8FAFC")
+		a_hex = str(st0.get("accent_hex") or "#0F766E")
+		out.append({
+			"week_num": wk_num,
+			"days": b_days,
+			"range_tr": rng_tr,
+			"range_iso": f"{d0['date_iso']} – {d1['date_iso']}",
+			"meal_count": m_cnt,
+			"header_title": f"{wk_num}. HAFTA ({rng_tr})",
+			"light_hex": l_hex,
+			"light_word": l_hex.lstrip("#").upper(),
+			"accent_hex": a_hex,
+			"accent_word": a_hex.lstrip("#").upper(),
+			"date_fg_hex": str(st0.get("date_fg_hex") or "#0F172A"),
+			"date_fg_rgb": st0.get("date_fg_rgb", (15, 23, 42)),
+		})
+	return out
+
+
 def _prepare_a4_menu_context(
 	connect_db_fn: Callable[[], sqlite3.Connection],
 	*,
@@ -3269,8 +3338,10 @@ def _prepare_a4_menu_context(
 	school_meta: dict[str, str] | None,
 	color_tone: str | None = None,
 	meal_page_mode: str = "combined",
+	selected_week_indices: list[int] | None = None,
+	week_list_mode: str = "flat",
 ) -> dict[str, Any]:
-	"""A4 HTML ve Word çıktıları için gün filtresi, çoklu öğün sayfa gruplaması, renk tonu ve Ramazan vakitlerini hazırlar."""
+	"""A4 HTML, Word ve JPG çıktıları için hafta filtresi, liste gruplama düzeni, çoklu öğün sayfa gruplaması ve renkleri hazırlar."""
 	ym = str(year_month or date.today().strftime("%Y-%m"))[:7]
 	yy, mm = [int(x) for x in ym.split("-")]
 	month_title = f"{TR_MONTH_NAMES.get(mm, mm)} {yy}"
@@ -3290,7 +3361,26 @@ def _prepare_a4_menu_context(
 	plans = get_menu_plans_for_month(connect_db_fn, ym)
 
 	weeks = _group_month_days_by_week(days_info)
-	if scope == "weekly" and weeks:
+	clean_wk_idxs: list[int] | None = None
+	if selected_week_indices is not None and weeks:
+		parsed_idxs: set[int] = set()
+		for raw_i in selected_week_indices:
+			try:
+				idx_val = int(raw_i)
+			except Exception:
+				continue
+			if 0 <= idx_val < len(weeks):
+				parsed_idxs.add(idx_val)
+		clean_wk_idxs = sorted(parsed_idxs)
+		if clean_wk_idxs:
+			safe_idx = clean_wk_idxs[0]
+			raw_days = [{**d, "month_week_idx": w_i} for w_i in clean_wk_idxs for d in weeks[w_i]]
+			range_txt = f"{raw_days[0]['date_iso']} – {raw_days[-1]['date_iso']}" if len(clean_wk_idxs) == 1 else ""
+		else:
+			safe_idx = 0
+			raw_days = []
+			range_txt = ""
+	elif scope == "weekly" and weeks:
 		safe_idx = max(0, min(week_index, len(weeks) - 1))
 		raw_days = weeks[safe_idx]
 		range_txt = f"{raw_days[0]['date_iso']} – {raw_days[-1]['date_iso']}"
@@ -3311,7 +3401,22 @@ def _prepare_a4_menu_context(
 		1 for d in target_days for sl in slots
 		if plans.get((d["date_iso"], sl)) and plans[(d["date_iso"], sl)].get("dish_names")
 	)
-	if scope == "weekly" and weeks:
+	if clean_wk_idxs is not None and weeks:
+		if len(clean_wk_idxs) == len(weeks):
+			base_scope_prefix = f"{month_title} Aylık Yemek Menüsü"
+			scope_label = f"{base_scope_prefix} ({planned_meal_count} Öğün)"
+		elif len(clean_wk_idxs) == 1:
+			w_only = clean_wk_idxs[0]
+			base_scope_prefix = f"{w_only + 1}. Hafta Yemek Menüsü"
+			scope_label = f"{base_scope_prefix} ({range_txt} · {planned_meal_count} Öğün)"
+		elif len(clean_wk_idxs) >= 2:
+			wk_nums_txt = ", ".join(f"{i + 1}." for i in clean_wk_idxs[:-1]) + f" ve {clean_wk_idxs[-1] + 1}. Hafta"
+			base_scope_prefix = f"{month_title} Yemek Menüsü — {wk_nums_txt}"
+			scope_label = f"{base_scope_prefix} ({planned_meal_count} Öğün)"
+		else:
+			base_scope_prefix = f"{month_title} Seçili Haftalar Menüsü"
+			scope_label = f"{base_scope_prefix} (0 Öğün)"
+	elif scope == "weekly" and weeks:
 		base_scope_prefix = f"{safe_idx + 1}. Hafta Yemek Menüsü"
 		scope_label = f"{base_scope_prefix} ({range_txt} · {planned_meal_count} Öğün)"
 	else:
@@ -3321,7 +3426,36 @@ def _prepare_a4_menu_context(
 	eff_page_mode = str(meal_page_mode or meta.get("cafeteria_a4_meal_page_mode") or "combined").strip()
 	if eff_page_mode not in A4_MEAL_PAGE_MODES:
 		eff_page_mode = "combined"
-	page_groups = _split_slots_into_a4_pages(slots, plans, raw_days, eff_page_mode, skip_empty_days)
+	eff_week_list_mode = str(week_list_mode or meta.get("cafeteria_a4_week_list_mode") or "flat").strip()
+	if eff_week_list_mode not in A4_WEEK_LIST_MODES:
+		eff_week_list_mode = "flat"
+
+	eff_tone = str(color_tone or meta.get("cafeteria_menu_color_tone") or DEFAULT_MENU_COLOR_TONE).strip()
+	start_wk_for_styles = safe_idx if ((scope == "weekly" or (clean_wk_idxs and len(clean_wk_idxs) == 1)) and weeks) else 0
+
+	slot_page_groups = _split_slots_into_a4_pages(slots, plans, raw_days, eff_page_mode, skip_empty_days)
+	slot_multi_page = len(slot_page_groups) > 1
+	if eff_week_list_mode == "page_per_week":
+		page_groups: list[dict[str, Any]] = []
+		for spg in slot_page_groups:
+			spg_styles, _ = _build_week_day_style_map(
+				spg["days"],
+				start_week_idx=start_wk_for_styles,
+				color_tone=eff_tone,
+			)
+			wk_blocks = _group_days_into_week_blocks(spg["days"], spg_styles, plans, spg["slots"], yy, mm)
+			if wk_blocks:
+				for wb in wk_blocks:
+					page_groups.append({
+						"slots": spg["slots"],
+						"days": wb["days"],
+						"meal_count": wb["meal_count"],
+						"week_sub_label": f"{wb['week_num']}. Hafta ({wb['range_tr']})",
+					})
+			else:
+				page_groups.append(spg)
+	else:
+		page_groups = slot_page_groups
 
 	days_names_s = ", ".join(nm[:3] for nm in sched["weekday_names"])
 	slot_times_parts = [f"{sl}: {meal_times.get(sl, '')}" if meal_times.get(sl) else sl for sl in slots]
@@ -3331,10 +3465,9 @@ def _prepare_a4_menu_context(
 		ramazan_times = get_ramazan_times_for_dates(connect_db_fn, sched["ramazan_province"], [d["date_iso"] for d in raw_days])
 		schedule_line += f" · 🌙 Ramazan Modu ({sched['ramazan_province']} İftar & Sahur Saatleri)"
 	eff_wknds = include_weekends or any(wd >= 5 for wd in sched["weekdays_set"])
-	eff_tone = str(color_tone or meta.get("cafeteria_menu_color_tone") or DEFAULT_MENU_COLOR_TONE).strip()
 	day_styles, _ = _build_week_day_style_map(
 		target_days,
-		start_week_idx=safe_idx if (scope == "weekly" and weeks) else 0,
+		start_week_idx=start_wk_for_styles,
 		color_tone=eff_tone,
 	)
 
@@ -3342,13 +3475,18 @@ def _prepare_a4_menu_context(
 		"ym": ym,
 		"yy": yy,
 		"mm": mm,
+		"month_title": month_title,
 		"slots": slots,
 		"meal_times": meal_times,
 		"plans": plans,
 		"raw_days": raw_days,
 		"target_days": target_days,
 		"page_groups": page_groups,
+		"slot_multi_page": slot_multi_page,
 		"meal_page_mode": eff_page_mode,
+		"week_list_mode": eff_week_list_mode,
+		"selected_week_indices": clean_wk_idxs,
+		"start_wk_for_styles": start_wk_for_styles,
 		"base_scope_prefix": base_scope_prefix,
 		"range_txt": range_txt,
 		"safe_idx": safe_idx,
@@ -3419,8 +3557,10 @@ def build_menu_a4_html(
 	page_orientation: str = "auto",
 	show_per_dish_nutrition: bool = False,
 	show_daily_total_col: bool = False,
+	selected_week_indices: list[int] | None = None,
+	week_list_mode: str = "flat",
 ) -> str:
-	"""Aylık veya haftalık menüyü birleşik veya öğün başına ayrı A4 sayfalarında, her öğünün kalori/alerjeni kendi sütunu altında ve Ramazan saatleri tarihin altında olacak şekilde HTML üretir."""
+	"""Aylık, haftalık veya seçili çoklu haftaları düz liste, hafta hafta ayrılmış bloklar veya hafta başına ayrı A4 sayfası olarak HTML üretir."""
 	ctx_p = _prepare_a4_menu_context(
 		connect_db_fn,
 		year_month=year_month,
@@ -3432,6 +3572,8 @@ def build_menu_a4_html(
 		school_meta=school_meta,
 		color_tone=color_tone,
 		meal_page_mode=meal_page_mode,
+		selected_week_indices=selected_week_indices,
+		week_list_mode=week_list_mode,
 	)
 	yy, mm = ctx_p["yy"], ctx_p["mm"]
 	meal_times = ctx_p["meal_times"]
@@ -3443,6 +3585,8 @@ def build_menu_a4_html(
 	eff_wknds = ctx_p["eff_wknds"]
 	ramazan_mode = bool(ctx_p.get("ramazan_mode"))
 	ramazan_times = ctx_p.get("ramazan_times") or {}
+	eff_week_list_mode = ctx_p["week_list_mode"]
+	slot_multi_page = bool(ctx_p.get("slot_multi_page"))
 
 	inst_top = html.escape(meta.get("institution_top_header") or "T.C. MİLLÎ EĞİTİM BAKANLIĞI")
 	school_nm = html.escape(meta.get("school_name") or "Okul / Kurum Yemekhanesi")
@@ -3471,12 +3615,17 @@ def build_menu_a4_html(
 	is_grid = (layout_mode == "weekly_grid")
 	max_slots_on_any_page = max(len(pg["slots"]) for pg in page_groups)
 	dense_cols = (not is_grid) and max_slots_on_any_page >= 3
+	single_week_each_page = (
+		scope == "weekly"
+		or eff_week_list_mode == "page_per_week"
+		or (ctx_p["selected_week_indices"] is not None and len(ctx_p["selected_week_indices"]) == 1)
+	)
 
 	orient_req = str(page_orientation or meta.get("cafeteria_a4_orientation") or "auto").strip().lower()
 	if orient_req in ("portrait", "landscape"):
 		page_orient = orient_req
 	else:
-		page_orient = "landscape" if (is_grid or (max_slots_on_any_page >= 2 and scope != "weekly")) else "portrait"
+		page_orient = "landscape" if (is_grid or (max_slots_on_any_page >= 2 and not single_week_each_page)) else "portrait"
 	page_w = "297mm" if page_orient == "landscape" else "210mm"
 	tbl_font = "9.0px" if (is_compact or dense_cols) else ("10px" if is_grid else "11px")
 	cell_pad = "2.8px 5px" if is_compact else ("4px 5.5px" if dense_cols else "5px 7px")
@@ -3486,16 +3635,125 @@ def build_menu_a4_html(
 	sheets_html: list[str] = []
 	multi_page = len(page_groups) > 1
 
+	def _build_grid_rows_html(seq_days: list[dict[str, Any]], wd_cols: list[int], pg_slots: list[str], pg_styles: dict[str, dict[str, Any]]) -> list[str]:
+		grid_weeks = _build_weekly_grid_rows(seq_days, eff_wknds or any(w >= 5 for w in wd_cols))
+		out_rows: list[str] = []
+		for wk_dict in grid_weeks:
+			tds = []
+			for wd in wd_cols:
+				d = wk_dict.get(wd)
+				if not d:
+					tds.append("<td class='empty-cell'>—</td>")
+					continue
+				d_iso = d["date_iso"]
+				st = pg_styles.get(d_iso, {})
+				bg_hex = st.get("bg_hex", "#FEF9C3")
+				acc_hex = st.get("accent_hex", "#CA8A04")
+				fg_hex = st.get("date_fg_hex", "#0F172A")
+				wk_num = st.get("week_num", 1)
+				rt_d = ramazan_times.get(d_iso) if ramazan_mode else None
+				ram_sub = (
+					f"<div class='ram-date-sub'>🌙 Sahur: <b>{html.escape(rt_d['sahur'])}</b> · 🌅 İftar: <b>{html.escape(rt_d['iftar'])}</b></div>"
+					if rt_d
+					else ""
+				)
+				cell_parts = [
+					f"<div class='grid-dt' style='color:{fg_hex};border-bottom-color:{acc_hex};'>"
+					f"<div>{d['day_num']:02d}.{mm:02d}.{yy} <span class='wk-tag' style='border-color:{acc_hex};color:{fg_hex};'>{wk_num}. Hft</span></div>"
+					f"{ram_sub}</div>"
+				]
+				for sl in pg_slots:
+					rec = plans.get((d_iso, sl))
+					if rec and rec.get("dish_names"):
+						tm_s = f" ({html.escape(meal_times[sl])})" if meal_times.get(sl) else ""
+						sl_hdr = f"<div class='grid-sl'>{html.escape(sl)}{tm_s}</div>" if (len(pg_slots) > 1 or tm_s) else ""
+						cell_parts.append(
+							f"<div class='grid-slot-block'>{sl_hdr}"
+							+ _render_html_meal_cell(
+								rec,
+								show_kcal=show_kcal,
+								show_carbs=show_carbs,
+								show_allergens=show_allergens,
+								show_per_dish_nutrition=show_per_dish_nutrition,
+							)
+							+ "</div>"
+						)
+					else:
+						cell_parts.append("<div class='empty-cell'>—</div>")
+				tds.append(f"<td style='background:{bg_hex};border-top:3px solid {acc_hex};'>{''.join(cell_parts)}</td>")
+			out_rows.append(f"<tr>{''.join(tds)}</tr>")
+		return out_rows
+
+	def _build_list_rows_html(seq_days: list[dict[str, Any]], pg_slots: list[str], pg_styles: dict[str, dict[str, Any]]) -> list[str]:
+		out_rows: list[str] = []
+		slot_pct = round(82.0 / max(1, len(pg_slots)), 1)
+		for d in seq_days:
+			d_iso = d["date_iso"]
+			st = pg_styles.get(d_iso, {})
+			bg_hex = st.get("bg_hex", "#FEF9C3")
+			acc_hex = st.get("accent_hex", "#CA8A04")
+			fg_hex = st.get("date_fg_hex", "#0F172A")
+			wk_num = st.get("week_num", 1)
+			rt_d = ramazan_times.get(d_iso) if ramazan_mode else None
+			ram_line = (
+				f"<div class='ram-date-sub'>🌙 Sahur: {html.escape(rt_d['sahur'])} · 🌅 İftar: {html.escape(rt_d['iftar'])}</div>"
+				if (rt_d and is_compact)
+				else (
+					f"<div class='ram-date-sub'>🌙 Sahur: <b>{html.escape(rt_d['sahur'])}</b><br>🌅 İftar: <b>{html.escape(rt_d['iftar'])}</b></div>"
+					if rt_d
+					else ""
+				)
+			)
+			wk_badge = f" <span class='wk-tag' style='border-color:{acc_hex};color:{fg_hex};'>{wk_num}. Hft</span>"
+			dt_tr = f"<div>{d['day_num']:02d}.{mm:02d}.{yy}{wk_badge}</div><small style='color:{fg_hex};'>{html.escape(d['weekday_name'])}</small>{ram_line}"
+			day_kcal = 0.0
+			day_carbs = 0.0
+			cells = [f"<td class='col-date' style='background:{bg_hex};color:{fg_hex};border-left:4px solid {acc_hex};'>{dt_tr}</td>"]
+			for sl in pg_slots:
+				rec = plans.get((d_iso, sl))
+				w_attr = f"width:{slot_pct}%;" if len(pg_slots) > 1 else ""
+				if rec and rec.get("dish_names"):
+					day_kcal += _safe_float(rec.get("total_kcal"), 0.0)
+					day_carbs += _safe_float(rec.get("total_carbs_g"), 0.0)
+					inner_h = _render_html_meal_cell(
+						rec,
+						show_kcal=show_kcal,
+						show_carbs=show_carbs,
+						show_allergens=show_allergens,
+						show_per_dish_nutrition=show_per_dish_nutrition,
+					)
+					cells.append(f"<td style='background:{bg_hex};{w_attr}'>{inner_h}</td>")
+				else:
+					cells.append(f"<td class='empty-cell' style='background:{bg_hex};{w_attr}'>—</td>")
+			if show_daily_total_col and (show_kcal or show_carbs) and len(pg_slots) > 1:
+				tot_parts = []
+				if show_kcal and day_kcal > 0:
+					tot_parts.append(f"<b>{day_kcal:g} kcal</b>")
+				if show_carbs and (day_carbs > 0 or day_kcal > 0):
+					tot_parts.append(f"<small style='color:#1e40af;font-weight:700;'>{day_carbs:g} g Karb.</small>")
+				tot_txt = "<br>".join(tot_parts) if tot_parts else "—"
+				cells.append(f"<td class='col-tot' style='background:{bg_hex};color:{fg_hex};'>{tot_txt}</td>")
+			out_rows.append(f"<tr>{''.join(cells)}</tr>")
+		return out_rows
+
 	for pg_idx, pg in enumerate(page_groups):
 		pg_slots = pg["slots"]
 		pg_days = pg["days"]
 		pg_cnt = pg["meal_count"]
+		wk_sub_lbl = str(pg.get("week_sub_label") or "").strip()
 		pg_styles, _ = _build_week_day_style_map(
 			pg_days,
-			start_week_idx=ctx_p["safe_idx"] if (scope == "weekly" and ctx_p["weeks_present"]) else 0,
+			start_week_idx=ctx_p["start_wk_for_styles"],
 			color_tone=ctx_p["eff_tone"],
 		)
-		if multi_page:
+		if wk_sub_lbl:
+			slots_part = f" · {' & '.join(pg_slots)}" if slot_multi_page else ""
+			pg_title = f"{ctx_p['month_title']} Yemek Menüsü — {wk_sub_lbl}{slots_part} ({pg_cnt} Öğün)"
+			pg_slot_times = [f"{sl}: {meal_times.get(sl, '')}" if meal_times.get(sl) else sl for sl in pg_slots]
+			pg_sched = f"Haftalık Hizmet: {sched['days_per_week']} Gün ({days_names_s}) · Sayfa ({pg_idx + 1}/{len(page_groups)}) · " + " | ".join(pg_slot_times)
+			if ramazan_mode:
+				pg_sched += f" · 🌙 Ramazan Modu ({ctx_p['ramazan_province']} İftar & Sahur Saatleri)"
+		elif multi_page:
 			slots_title_str = " & ".join(pg_slots)
 			rng_part = f"{ctx_p['range_txt']} · " if ctx_p["range_txt"] else ""
 			pg_title = f"{ctx_p['base_scope_prefix']} — {slots_title_str} ({rng_part}{pg_cnt} Öğün)"
@@ -3510,109 +3768,49 @@ def build_menu_a4_html(
 		if is_grid:
 			wd_cols = sorted({int(d["weekday"]) for d in pg_days}) or [0, 1, 2, 3, 4]
 			hdr_cols = [f"<th>{TR_WEEKDAYS_SHORT[wd]}</th>" for wd in wd_cols]
-			grid_weeks = _build_weekly_grid_rows(pg_days, eff_wknds or any(w >= 5 for w in wd_cols))
-			rows_html = []
-			for wk_dict in grid_weeks:
-				tds = []
-				for wd in wd_cols:
-					d = wk_dict.get(wd)
-					if not d:
-						tds.append("<td class='empty-cell'>—</td>")
-						continue
-					d_iso = d["date_iso"]
-					st = pg_styles.get(d_iso, {})
-					bg_hex = st.get("bg_hex", "#FEF9C3")
-					acc_hex = st.get("accent_hex", "#CA8A04")
-					fg_hex = st.get("date_fg_hex", "#0F172A")
-					wk_num = st.get("week_num", 1)
-					rt_d = ramazan_times.get(d_iso) if ramazan_mode else None
-					ram_sub = (
-						f"<div class='ram-date-sub'>🌙 Sahur: <b>{html.escape(rt_d['sahur'])}</b> · 🌅 İftar: <b>{html.escape(rt_d['iftar'])}</b></div>"
-						if rt_d
-						else ""
-					)
-					cell_parts = [
-						f"<div class='grid-dt' style='color:{fg_hex};border-bottom-color:{acc_hex};'>"
-						f"<div>{d['day_num']:02d}.{mm:02d}.{yy} <span class='wk-tag' style='border-color:{acc_hex};color:{fg_hex};'>{wk_num}. Hft</span></div>"
-						f"{ram_sub}</div>"
-					]
-					for sl in pg_slots:
-						rec = plans.get((d_iso, sl))
-						if rec and rec.get("dish_names"):
-							tm_s = f" ({html.escape(meal_times[sl])})" if meal_times.get(sl) else ""
-							sl_hdr = f"<div class='grid-sl'>{html.escape(sl)}{tm_s}</div>" if (len(pg_slots) > 1 or tm_s) else ""
-							cell_parts.append(
-								f"<div class='grid-slot-block'>{sl_hdr}"
-								+ _render_html_meal_cell(
-									rec,
-									show_kcal=show_kcal,
-									show_carbs=show_carbs,
-									show_allergens=show_allergens,
-									show_per_dish_nutrition=show_per_dish_nutrition,
-								)
-								+ "</div>"
-							)
-						else:
-							cell_parts.append("<div class='empty-cell'>—</div>")
-					tds.append(f"<td style='background:{bg_hex};border-top:3px solid {acc_hex};'>{''.join(cell_parts)}</td>")
-				rows_html.append(f"<tr>{''.join(tds)}</tr>")
 		else:
-			rows_html = []
-			slot_pct = round(82.0 / max(1, len(pg_slots)), 1)
-			for d in pg_days:
-				d_iso = d["date_iso"]
-				st = pg_styles.get(d_iso, {})
-				bg_hex = st.get("bg_hex", "#FEF9C3")
-				acc_hex = st.get("accent_hex", "#CA8A04")
-				fg_hex = st.get("date_fg_hex", "#0F172A")
-				wk_num = st.get("week_num", 1)
-				rt_d = ramazan_times.get(d_iso) if ramazan_mode else None
-				ram_line = (
-					f"<div class='ram-date-sub'>🌙 Sahur: {html.escape(rt_d['sahur'])} · 🌅 İftar: {html.escape(rt_d['iftar'])}</div>"
-					if (rt_d and is_compact)
-					else (
-						f"<div class='ram-date-sub'>🌙 Sahur: <b>{html.escape(rt_d['sahur'])}</b><br>🌅 İftar: <b>{html.escape(rt_d['iftar'])}</b></div>"
-						if rt_d
-						else ""
-					)
-				)
-				wk_badge = f" <span class='wk-tag' style='border-color:{acc_hex};color:{fg_hex};'>{wk_num}. Hft</span>"
-				dt_tr = f"<div>{d['day_num']:02d}.{mm:02d}.{yy}{wk_badge}</div><small style='color:{fg_hex};'>{html.escape(d['weekday_name'])}</small>{ram_line}"
-				day_kcal = 0.0
-				day_carbs = 0.0
-				cells = [f"<td class='col-date' style='background:{bg_hex};color:{fg_hex};border-left:4px solid {acc_hex};'>{dt_tr}</td>"]
-				for sl in pg_slots:
-					rec = plans.get((d_iso, sl))
-					w_attr = f"width:{slot_pct}%;" if len(pg_slots) > 1 else ""
-					if rec and rec.get("dish_names"):
-						day_kcal += _safe_float(rec.get("total_kcal"), 0.0)
-						day_carbs += _safe_float(rec.get("total_carbs_g"), 0.0)
-						inner_h = _render_html_meal_cell(
-							rec,
-							show_kcal=show_kcal,
-							show_carbs=show_carbs,
-							show_allergens=show_allergens,
-							show_per_dish_nutrition=show_per_dish_nutrition,
-						)
-						cells.append(f"<td style='background:{bg_hex};{w_attr}'>{inner_h}</td>")
-					else:
-						cells.append(f"<td class='empty-cell' style='background:{bg_hex};{w_attr}'>—</td>")
-				if show_daily_total_col and (show_kcal or show_carbs) and len(pg_slots) > 1:
-					tot_parts = []
-					if show_kcal and day_kcal > 0:
-						tot_parts.append(f"<b>{day_kcal:g} kcal</b>")
-					if show_carbs and (day_carbs > 0 or day_kcal > 0):
-						tot_parts.append(f"<small style='color:#1e40af;font-weight:700;'>{day_carbs:g} g Karb.</small>")
-					tot_txt = "<br>".join(tot_parts) if tot_parts else "—"
-					cells.append(f"<td class='col-tot' style='background:{bg_hex};color:{fg_hex};'>{tot_txt}</td>")
-				rows_html.append(f"<tr>{''.join(cells)}</tr>")
-
+			wd_cols = []
 			hdr_cols = ["<th>Tarih / Gün</th>"] + [
 				f"<th>{html.escape(sl)}" + (f"<br><small style='font-weight:500;opacity:.92'>{html.escape(meal_times[sl])}</small>" if meal_times.get(sl) else "") + "</th>"
 				for sl in pg_slots
 			]
 			if show_daily_total_col and (show_kcal or show_carbs) and len(pg_slots) > 1:
 				hdr_cols.append("<th>Günlük Toplam</th>")
+
+		if eff_week_list_mode == "grouped_weeks" and pg_days:
+			wk_blocks = _group_days_into_week_blocks(pg_days, pg_styles, plans, pg_slots, yy, mm)
+			group_sections: list[str] = []
+			for wb in wk_blocks:
+				if is_grid:
+					b_wd_cols = sorted({int(d["weekday"]) for d in wb["days"]}) or wd_cols or [0, 1, 2, 3, 4]
+					b_hdr_cols = [f"<th>{TR_WEEKDAYS_SHORT[wd]}</th>" for wd in b_wd_cols]
+					b_rows = _build_grid_rows_html(wb["days"], b_wd_cols, pg_slots, pg_styles)
+				else:
+					b_hdr_cols = hdr_cols
+					b_rows = _build_list_rows_html(wb["days"], pg_slots, pg_styles)
+				group_sections.append(
+					f"<div class='week-group-block'>"
+					f"<div class='week-group-hdr' style='background:{wb['light_hex']};border-left:5px solid {wb['accent_hex']};color:{wb['date_fg_hex']};'>"
+					f"<span class='week-group-title'>🗓️ {html.escape(wb['header_title'])}</span>"
+					f"<span class='week-group-sub'>{len(wb['days'])} Gün · {wb['meal_count']} Öğün</span>"
+					f"</div>"
+					f"<table><thead><tr>{''.join(b_hdr_cols)}</tr></thead><tbody>{''.join(b_rows)}</tbody></table>"
+					f"</div>"
+				)
+			body_tables_html = "".join(group_sections)
+		else:
+			rows_html = _build_grid_rows_html(pg_days, wd_cols, pg_slots, pg_styles) if is_grid else _build_list_rows_html(pg_days, pg_slots, pg_styles)
+			tbody_inner = (
+				"".join(rows_html)
+				if rows_html
+				else f"<tr><td colspan='{max(2, len(hdr_cols))}' class='empty-cell'>Bu dönem için öğün girilmiş gün bulunamadı.</td></tr>"
+			)
+			body_tables_html = (
+				f"<table>"
+				f"<thead><tr>{''.join(hdr_cols)}</tr></thead>"
+				f"<tbody>{tbody_inner}</tbody>"
+				f"</table>"
+			)
 
 		sheets_html.append(
 			f"""<div class='a4-sheet'>
@@ -3623,10 +3821,7 @@ def build_menu_a4_html(
     <div class='antet-title'>{html.escape(pg_title)}</div>
     <div class='antet-sched'>{html.escape(pg_sched)}</div>
   </div>
-  <table>
-    <thead><tr>{''.join(hdr_cols)}</tr></thead>
-    <tbody>{''.join(rows_html) if rows_html else f'<tr><td colspan="{max(2, len(hdr_cols))}" class="empty-cell">Bu dönem için öğün girilmiş gün bulunamadı.</td></tr>'}</tbody>
-  </table>
+  {body_tables_html}
   <div class='note-line'>{footer_note}</div>
   <div class='sig-row'>{sig_html}</div>
 </div>"""
@@ -3642,6 +3837,7 @@ def build_menu_a4_html(
 	col_dt_w = "118px" if ramazan_mode else "108px"
 	dish_lh = "1.22" if is_compact else "1.35"
 	pill_font = "8.0px" if (is_compact or dense_cols) else "8.8px"
+	wk_grp_gap = "7px" if is_compact else "11px"
 	sheets_joined = "".join(sheets_html)
 	return f"""<!DOCTYPE html>
 <html>
@@ -3656,11 +3852,13 @@ body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Aria
 .topbar-meta {{ display: flex; flex-direction: column; gap: 1px; }}
 .topbar-title {{ font-weight: 800; font-size: 12.5px; color: #0f172a; }}
 .topbar-sub {{ font-size: 11px; color: #475569; font-weight: 500; }}
-.topbar-actions {{ display: flex; align-items: center; gap: 8px; }}
+.topbar-actions {{ display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }}
 .zoom-grp {{ display: inline-flex; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 7px; padding: 2px; gap: 2px; }}
 .zoom-btn {{ border: none; background: transparent; color: #475569; font-size: 11px; font-weight: 700; padding: 4px 8px; border-radius: 5px; cursor: pointer; }}
 .zoom-btn:hover {{ color: #0f172a; background: rgba(255,255,255,0.7); }}
 .zoom-btn.active {{ background: #fff; color: #0f766e; box-shadow: 0 1px 3px rgba(15,23,42,0.1); }}
+.btn-jpg {{ padding: 7px 11px; background: #0369a1; color: #fff; border: none; border-radius: 7px; font-size: 11.5px; font-weight: 700; cursor: pointer; transition: background .15s; }}
+.btn-jpg:hover {{ background: #0284c7; }}
 .btn-print {{ padding: 7px 14px; background: #0f766e; color: #fff; border: none; border-radius: 7px; font-size: 12px; font-weight: 700; cursor: pointer; transition: background .15s; }}
 .btn-print:hover {{ background: #0d9488; }}
 #a4-stage {{ transform-origin: top center; }}
@@ -3670,6 +3868,11 @@ body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Aria
 .antet-school {{ font-size: 15px; font-weight: 800; color: #0f766e; margin-top: 2px; }}
 .antet-title {{ font-size: 12.5px; font-weight: 700; color: #1e293b; margin-top: 2px; }}
 .antet-sched {{ font-size: 10px; color: #475569; margin-top: 3px; }}
+.week-group-block {{ margin-bottom: {wk_grp_gap}; page-break-inside: avoid; break-inside: avoid; }}
+.week-group-block:last-of-type {{ margin-bottom: 0; }}
+.week-group-hdr {{ display: flex; justify-content: space-between; align-items: center; padding: 4px 9px; border: 1px solid #94a3b8; border-bottom: none; border-radius: 5px 5px 0 0; font-size: 10.5px; font-weight: 800; }}
+.week-group-title {{ letter-spacing: .2px; }}
+.week-group-sub {{ font-size: 9.5px; font-weight: 700; opacity: .88; }}
 .wk-tag {{ display: inline-block; font-size: {wk_font}; font-weight: 700; background: rgba(255,255,255,0.82); border: 1px solid #94a3b8; border-radius: 4px; padding: 0 3px; margin-left: 3px; vertical-align: middle; }}
 .ram-date-sub {{ margin-top: 3px; padding-top: 2px; border-top: 1px dashed rgba(15,118,110,0.32); font-size: {ram_font}; color: #0f766e; font-weight: 600; line-height: 1.3; white-space: normal; }}
 table {{ width: 100%; border-collapse: collapse; font-size: {tbl_font}; table-layout: {tbl_layout}; }}
@@ -3718,6 +3921,7 @@ th {{ background: #0f766e; color: #fff; font-weight: 700; text-align: center; }}
       <button type='button' class='zoom-btn' onclick="setA4Zoom('0.9', this)">%90</button>
       <button type='button' class='zoom-btn active' onclick="setA4Zoom('1', this)">%100</button>
     </div>
+    <button type='button' class='btn-jpg' onclick='saveA4AsJpg()' title='A4 Menü Önizlemesini yüksek çözünürlüklü JPG ekran fotoğrafı olarak kaydet'>📸 JPG Kaydet</button>
     <button type='button' class='btn-print' onclick='window.print()'>🖨️ A4 Yazdır / PDF Kaydet</button>
   </div>
 </div>
@@ -3731,6 +3935,15 @@ function setA4Zoom(z, btn) {{
   var bs = document.querySelectorAll('.zoom-btn');
   for (var i = 0; i < bs.length; i++) bs[i].classList.remove('active');
   if (btn) btn.classList.add('active');
+}}
+function saveA4AsJpg() {{
+  try {{
+    if (window.parent && window.parent !== window && window.parent.document) {{
+      var dlBtn = window.parent.document.querySelector('button[onclick*=".jpg"]');
+      if (dlBtn) {{ dlBtn.click(); return; }}
+    }}
+  }} catch (e) {{}}
+  window.print();
 }}
 </script>
 </body>
@@ -3808,8 +4021,10 @@ def build_menu_a4_docx(
 	page_orientation: str = "auto",
 	show_per_dish_nutrition: bool = False,
 	show_daily_total_col: bool = False,
+	selected_week_indices: list[int] | None = None,
+	week_list_mode: str = "flat",
 ) -> bytes:
-	"""Aylık veya haftalık yemek menüsünü birleşik veya öğün başına ayrı A4 sayfalarında, her öğünün kalori/alerjeni kendi sütununda ve Ramazan saatleri tarihin altında olacak şekilde Word (.docx) üretir."""
+	"""Aylık, haftalık veya seçili çoklu haftaları düz liste, hafta hafta ayrılmış bloklar veya hafta başına ayrı A4 sayfası olarak Word (.docx) üretir."""
 	dx = _ensure_docx_mod()
 	docx = dx["docx"]
 	Cm, Pt, RGBColor = dx["Cm"], dx["Pt"], dx["RGBColor"]
@@ -3825,6 +4040,8 @@ def build_menu_a4_docx(
 		school_meta=school_meta,
 		color_tone=color_tone,
 		meal_page_mode=meal_page_mode,
+		selected_week_indices=selected_week_indices,
+		week_list_mode=week_list_mode,
 	)
 	yy, mm = ctx_p["yy"], ctx_p["mm"]
 	meal_times = ctx_p["meal_times"]
@@ -3836,6 +4053,8 @@ def build_menu_a4_docx(
 	eff_wknds = ctx_p["eff_wknds"]
 	ramazan_mode = bool(ctx_p.get("ramazan_mode"))
 	ramazan_times = ctx_p.get("ramazan_times") or {}
+	eff_week_list_mode = ctx_p["week_list_mode"]
+	slot_multi_page = bool(ctx_p.get("slot_multi_page"))
 
 	inst_top = meta.get("institution_top_header") or "T.C. MİLLÎ EĞİTİM BAKANLIĞI"
 	school_nm = meta.get("school_name") or "Okul / Kurum Yemekhanesi"
@@ -3844,12 +4063,17 @@ def build_menu_a4_docx(
 	is_compact = (layout_mode == "compact_one_page")
 	is_grid = (layout_mode == "weekly_grid")
 	max_slots_on_any_page = max(len(pg["slots"]) for pg in page_groups)
+	single_week_each_page = (
+		scope == "weekly"
+		or eff_week_list_mode == "page_per_week"
+		or (ctx_p["selected_week_indices"] is not None and len(ctx_p["selected_week_indices"]) == 1)
+	)
 
 	orient_req = str(page_orientation or meta.get("cafeteria_a4_orientation") or "auto").strip().lower()
 	if orient_req in ("portrait", "landscape"):
 		is_landscape = (orient_req == "landscape")
 	else:
-		is_landscape = is_grid or (max_slots_on_any_page >= 2 and scope != "weekly")
+		is_landscape = is_grid or (max_slots_on_any_page >= 2 and not single_week_each_page)
 
 	doc = docx.Document()
 	sec = doc.sections[0]
@@ -3937,18 +4161,143 @@ def build_menu_a4_docx(
 		if trailing_nl:
 			cp.add_run("\n")
 
+	def _render_docx_grid_table(seq_days: list[dict[str, Any]], pg_slots: list[str], pg_styles: dict[str, dict[str, Any]]) -> None:
+		wd_cols = sorted({int(d["weekday"]) for d in seq_days}) or [0, 1, 2, 3, 4]
+		cols_hdr = [TR_WEEKDAYS_SHORT[wd] for wd in wd_cols]
+		grid_weeks = _build_weekly_grid_rows(seq_days, eff_wknds or any(w >= 5 for w in wd_cols))
+		tbl = doc.add_table(rows=max(1, len(grid_weeks)) + 1, cols=len(cols_hdr))
+		tbl.alignment = dx["WD_TABLE_ALIGNMENT"].CENTER
+		tbl.autofit = True
+		_render_hdr(tbl, cols_hdr)
+		for ri, wk_dict in enumerate(grid_weeks, start=1):
+			for ci, wd in enumerate(wd_cols):
+				cell = tbl.cell(ri, ci)
+				cp = cell.paragraphs[0]
+				cp.paragraph_format.space_after = Pt(0)
+				d = wk_dict.get(wd)
+				if not d:
+					_style_docx_cell(dx, cell, "F8FAFC", compact=is_compact)
+					cp.add_run("—").font.size = Pt(body_fsz)
+					continue
+				d_iso = d["date_iso"]
+				st = pg_styles.get(d_iso, {})
+				bg_w = st.get("bg_word", "FEF9C3")
+				acc_w = st.get("accent_word", "CA8A04")
+				fg_rgb = RGBColor(*st.get("date_fg_rgb", (15, 23, 42)))
+				wk_num = st.get("week_num", 1)
+				_style_docx_cell(dx, cell, bg_w, compact=is_compact, top_accent_hex=acc_w)
+				rt_d = ramazan_times.get(d_iso) if ramazan_mode else None
+				ram_g = f"\n🌙 Sahur: {rt_d['sahur']} · 🌅 İftar: {rt_d['iftar']}\n" if rt_d else "\n"
+				rd = cp.add_run(f"{d['day_num']:02d}.{mm:02d}.{yy} ({wk_num}. Hft){ram_g}")
+				rd.font.name = "Calibri"
+				rd.font.size = Pt(body_fsz)
+				rd.bold = True
+				rd.font.color.rgb = fg_rgb
+				active_recs = [(sl, plans.get((d_iso, sl))) for sl in pg_slots]
+				for idx_sl, (sl, rec) in enumerate(active_recs):
+					if rec and rec.get("dish_names"):
+						tm_s = f" · {meal_times[sl]}" if meal_times.get(sl) else ""
+						if len(pg_slots) > 1 or tm_s:
+							rs = cp.add_run(f"[{sl}{tm_s}]\n")
+							rs.font.size = Pt(meta_fsz)
+							rs.bold = True
+							rs.font.color.rgb = fg_rgb
+						_append_docx_meal_runs(cp, rec, trailing_nl=(idx_sl < len(active_recs) - 1))
+
+	def _render_docx_list_table(seq_days: list[dict[str, Any]], pg_slots: list[str], pg_styles: dict[str, dict[str, Any]]) -> None:
+		slot_hdrs = [
+			f"{sl}\n({meal_times[sl]})" if meal_times.get(sl) else sl
+			for sl in pg_slots
+		]
+		show_tot_col = show_daily_total_col and (show_kcal or show_carbs) and len(pg_slots) > 1
+		cols_hdr = ["Tarih / Gün"] + slot_hdrs + (["Günlük Toplam"] if show_tot_col else [])
+		tbl = doc.add_table(rows=len(seq_days) + 1, cols=len(cols_hdr))
+		tbl.alignment = dx["WD_TABLE_ALIGNMENT"].CENTER
+		tbl.autofit = True
+		_render_hdr(tbl, cols_hdr)
+
+		for ri, d in enumerate(seq_days, start=1):
+			d_iso = d["date_iso"]
+			st = pg_styles.get(d_iso, {})
+			bg_w = st.get("bg_word", "FEF9C3")
+			acc_w = st.get("accent_word", "CA8A04")
+			fg_rgb = RGBColor(*st.get("date_fg_rgb", (15, 23, 42)))
+			wk_num = st.get("week_num", 1)
+			rt_d = ramazan_times.get(d_iso) if ramazan_mode else None
+
+			c0 = tbl.cell(ri, 0)
+			_style_docx_cell(dx, c0, bg_w, compact=is_compact, left_accent_hex=acc_w)
+			p0 = c0.paragraphs[0]
+			p0.paragraph_format.space_after = Pt(0)
+			ram_txt = (
+				f"\n🌙 Sahur: {rt_d['sahur']} · 🌅 İftar: {rt_d['iftar']}"
+				if (rt_d and is_compact)
+				else (f"\n🌙 Sahur: {rt_d['sahur']}\n🌅 İftar: {rt_d['iftar']}" if rt_d else "")
+			)
+			dt_lbl = (
+				f"{d['day_num']:02d}.{mm:02d} {d['weekday_name'][:3]} ({wk_num}.H)"
+				if is_compact
+				else f"{d['day_num']:02d}.{mm:02d}.{yy} ({wk_num}. Hft)\n{d['weekday_name']}"
+			) + ram_txt
+			r0 = p0.add_run(dt_lbl)
+			r0.font.name = "Calibri"
+			r0.font.size = Pt(body_fsz)
+			r0.bold = True
+			r0.font.color.rgb = fg_rgb
+
+			day_kcal = 0.0
+			day_carbs = 0.0
+			for si, sl in enumerate(pg_slots, start=1):
+				cell = tbl.cell(ri, si)
+				_style_docx_cell(dx, cell, bg_w, compact=is_compact)
+				cp = cell.paragraphs[0]
+				cp.paragraph_format.space_after = Pt(0)
+				rec = plans.get((d_iso, sl))
+				if rec and rec.get("dish_names"):
+					day_kcal += _safe_float(rec.get("total_kcal"), 0.0)
+					day_carbs += _safe_float(rec.get("total_carbs_g"), 0.0)
+					_append_docx_meal_runs(cp, rec, trailing_nl=False)
+				else:
+					r_e = cp.add_run("—")
+					r_e.font.size = Pt(body_fsz)
+
+			if show_tot_col:
+				ct = tbl.cell(ri, len(pg_slots) + 1)
+				_style_docx_cell(dx, ct, bg_w, compact=is_compact)
+				pt = ct.paragraphs[0]
+				pt.alignment = dx["WD_ALIGN_PARAGRAPH"].CENTER
+				pt.paragraph_format.space_after = Pt(0)
+				tot_lines: list[str] = []
+				if show_kcal and day_kcal > 0:
+					tot_lines.append(f"{day_kcal:g} kcal")
+				if show_carbs and (day_carbs > 0 or day_kcal > 0):
+					tot_lines.append(f"Karb: {day_carbs:g} g")
+				rt = pt.add_run("\n".join(tot_lines) if tot_lines else "—")
+				rt.font.name = "Calibri"
+				rt.font.size = Pt(body_fsz)
+				rt.bold = True
+				rt.font.color.rgb = fg_rgb
+
 	for pg_idx, pg in enumerate(page_groups):
 		if pg_idx > 0:
 			doc.add_page_break()
 		pg_slots = pg["slots"]
 		pg_days = pg["days"]
 		pg_cnt = pg["meal_count"]
+		wk_sub_lbl = str(pg.get("week_sub_label") or "").strip()
 		pg_styles, _ = _build_week_day_style_map(
 			pg_days,
-			start_week_idx=ctx_p["safe_idx"] if (scope == "weekly" and ctx_p["weeks_present"]) else 0,
+			start_week_idx=ctx_p["start_wk_for_styles"],
 			color_tone=ctx_p["eff_tone"],
 		)
-		if multi_page:
+		if wk_sub_lbl:
+			slots_part = f" · {' & '.join(pg_slots)}" if slot_multi_page else ""
+			pg_title = f"{ctx_p['month_title']} Yemek Menüsü — {wk_sub_lbl}{slots_part} ({pg_cnt} Öğün)"
+			pg_slot_times = [f"{sl}: {meal_times.get(sl, '')}" if meal_times.get(sl) else sl for sl in pg_slots]
+			pg_sched = f"Haftalık Hizmet: {sched['days_per_week']} Gün ({days_names_s}) · Sayfa ({pg_idx + 1}/{len(page_groups)}) · " + " | ".join(pg_slot_times)
+			if ramazan_mode:
+				pg_sched += f" · 🌙 Ramazan Modu ({ctx_p['ramazan_province']} İftar & Sahur Saatleri)"
+		elif multi_page:
 			slots_title_str = " & ".join(pg_slots)
 			rng_part = f"{ctx_p['range_txt']} · " if ctx_p["range_txt"] else ""
 			pg_title = f"{ctx_p['base_scope_prefix']} — {slots_title_str} ({rng_part}{pg_cnt} Öğün)"
@@ -3992,121 +4341,26 @@ def build_menu_a4_docx(
 			r_emp = p_emp.add_run("Bu dönem için henüz öğün girilmiş gün bulunmamaktadır.")
 			r_emp.font.size = Pt(9.5)
 			r_emp.font.color.rgb = RGBColor(100, 116, 139)
+		elif eff_week_list_mode == "grouped_weeks":
+			wk_blocks = _group_days_into_week_blocks(pg_days, pg_styles, plans, pg_slots, yy, mm)
+			for idx_wb, wb in enumerate(wk_blocks):
+				p_wh = doc.add_paragraph()
+				p_wh.paragraph_format.space_before = Pt(2 if idx_wb == 0 else (5 if is_compact else 8))
+				p_wh.paragraph_format.space_after = Pt(1.5)
+				p_wh.paragraph_format.keep_with_next = True
+				r_wh = p_wh.add_run(f"🗓️ {wb['header_title']}  ·  {len(wb['days'])} Gün · {wb['meal_count']} Öğün")
+				r_wh.font.name = "Calibri"
+				r_wh.font.size = Pt(8.5 if is_compact else 9.5)
+				r_wh.bold = True
+				r_wh.font.color.rgb = RGBColor(*wb["date_fg_rgb"])
+				if is_grid:
+					_render_docx_grid_table(wb["days"], pg_slots, pg_styles)
+				else:
+					_render_docx_list_table(wb["days"], pg_slots, pg_styles)
 		elif is_grid:
-			wd_cols = sorted({int(d["weekday"]) for d in pg_days}) or [0, 1, 2, 3, 4]
-			cols_hdr = [TR_WEEKDAYS_SHORT[wd] for wd in wd_cols]
-			grid_weeks = _build_weekly_grid_rows(pg_days, eff_wknds or any(w >= 5 for w in wd_cols))
-			tbl = doc.add_table(rows=max(1, len(grid_weeks)) + 1, cols=len(cols_hdr))
-			tbl.alignment = dx["WD_TABLE_ALIGNMENT"].CENTER
-			tbl.autofit = True
-			_render_hdr(tbl, cols_hdr)
-			for ri, wk_dict in enumerate(grid_weeks, start=1):
-				for ci, wd in enumerate(wd_cols):
-					cell = tbl.cell(ri, ci)
-					cp = cell.paragraphs[0]
-					cp.paragraph_format.space_after = Pt(0)
-					d = wk_dict.get(wd)
-					if not d:
-						_style_docx_cell(dx, cell, "F8FAFC", compact=is_compact)
-						cp.add_run("—").font.size = Pt(body_fsz)
-						continue
-					d_iso = d["date_iso"]
-					st = pg_styles.get(d_iso, {})
-					bg_w = st.get("bg_word", "FEF9C3")
-					acc_w = st.get("accent_word", "CA8A04")
-					fg_rgb = RGBColor(*st.get("date_fg_rgb", (15, 23, 42)))
-					wk_num = st.get("week_num", 1)
-					_style_docx_cell(dx, cell, bg_w, compact=is_compact, top_accent_hex=acc_w)
-					rt_d = ramazan_times.get(d_iso) if ramazan_mode else None
-					ram_g = f"\n🌙 Sahur: {rt_d['sahur']} · 🌅 İftar: {rt_d['iftar']}\n" if rt_d else "\n"
-					rd = cp.add_run(f"{d['day_num']:02d}.{mm:02d}.{yy} ({wk_num}. Hft){ram_g}")
-					rd.font.name = "Calibri"
-					rd.font.size = Pt(body_fsz)
-					rd.bold = True
-					rd.font.color.rgb = fg_rgb
-					active_recs = [(sl, plans.get((d_iso, sl))) for sl in pg_slots]
-					for idx_sl, (sl, rec) in enumerate(active_recs):
-						if rec and rec.get("dish_names"):
-							tm_s = f" · {meal_times[sl]}" if meal_times.get(sl) else ""
-							if len(pg_slots) > 1 or tm_s:
-								rs = cp.add_run(f"[{sl}{tm_s}]\n")
-								rs.font.size = Pt(meta_fsz)
-								rs.bold = True
-								rs.font.color.rgb = fg_rgb
-							_append_docx_meal_runs(cp, rec, trailing_nl=(idx_sl < len(active_recs) - 1))
+			_render_docx_grid_table(pg_days, pg_slots, pg_styles)
 		else:
-			slot_hdrs = [
-				f"{sl}\n({meal_times[sl]})" if meal_times.get(sl) else sl
-				for sl in pg_slots
-			]
-			show_tot_col = show_daily_total_col and (show_kcal or show_carbs) and len(pg_slots) > 1
-			cols_hdr = ["Tarih / Gün"] + slot_hdrs + (["Günlük Toplam"] if show_tot_col else [])
-			tbl = doc.add_table(rows=len(pg_days) + 1, cols=len(cols_hdr))
-			tbl.alignment = dx["WD_TABLE_ALIGNMENT"].CENTER
-			tbl.autofit = True
-			_render_hdr(tbl, cols_hdr)
-
-			for ri, d in enumerate(pg_days, start=1):
-				d_iso = d["date_iso"]
-				st = pg_styles.get(d_iso, {})
-				bg_w = st.get("bg_word", "FEF9C3")
-				acc_w = st.get("accent_word", "CA8A04")
-				fg_rgb = RGBColor(*st.get("date_fg_rgb", (15, 23, 42)))
-				wk_num = st.get("week_num", 1)
-				rt_d = ramazan_times.get(d_iso) if ramazan_mode else None
-
-				c0 = tbl.cell(ri, 0)
-				_style_docx_cell(dx, c0, bg_w, compact=is_compact, left_accent_hex=acc_w)
-				p0 = c0.paragraphs[0]
-				p0.paragraph_format.space_after = Pt(0)
-				ram_txt = (
-					f"\n🌙 Sahur: {rt_d['sahur']} · 🌅 İftar: {rt_d['iftar']}"
-					if (rt_d and is_compact)
-					else (f"\n🌙 Sahur: {rt_d['sahur']}\n🌅 İftar: {rt_d['iftar']}" if rt_d else "")
-				)
-				dt_lbl = (
-					f"{d['day_num']:02d}.{mm:02d} {d['weekday_name'][:3]} ({wk_num}.H)"
-					if is_compact
-					else f"{d['day_num']:02d}.{mm:02d}.{yy} ({wk_num}. Hft)\n{d['weekday_name']}"
-				) + ram_txt
-				r0 = p0.add_run(dt_lbl)
-				r0.font.name = "Calibri"
-				r0.font.size = Pt(body_fsz)
-				r0.bold = True
-				r0.font.color.rgb = fg_rgb
-
-				day_kcal = 0.0
-				day_carbs = 0.0
-				for si, sl in enumerate(pg_slots, start=1):
-					cell = tbl.cell(ri, si)
-					_style_docx_cell(dx, cell, bg_w, compact=is_compact)
-					cp = cell.paragraphs[0]
-					cp.paragraph_format.space_after = Pt(0)
-					rec = plans.get((d_iso, sl))
-					if rec and rec.get("dish_names"):
-						day_kcal += _safe_float(rec.get("total_kcal"), 0.0)
-						day_carbs += _safe_float(rec.get("total_carbs_g"), 0.0)
-						_append_docx_meal_runs(cp, rec, trailing_nl=False)
-					else:
-						r_e = cp.add_run("—")
-						r_e.font.size = Pt(body_fsz)
-
-				if show_tot_col:
-					ct = tbl.cell(ri, len(pg_slots) + 1)
-					_style_docx_cell(dx, ct, bg_w, compact=is_compact)
-					pt = ct.paragraphs[0]
-					pt.alignment = dx["WD_ALIGN_PARAGRAPH"].CENTER
-					pt.paragraph_format.space_after = Pt(0)
-					tot_lines: list[str] = []
-					if show_kcal and day_kcal > 0:
-						tot_lines.append(f"{day_kcal:g} kcal")
-					if show_carbs and (day_carbs > 0 or day_kcal > 0):
-						tot_lines.append(f"Karb: {day_carbs:g} g")
-					rt = pt.add_run("\n".join(tot_lines) if tot_lines else "—")
-					rt.font.name = "Calibri"
-					rt.font.size = Pt(body_fsz)
-					rt.bold = True
-					rt.font.color.rgb = fg_rgb
+			_render_docx_list_table(pg_days, pg_slots, pg_styles)
 
 		if custom_board_note:
 			p_note = doc.add_paragraph()
@@ -4141,6 +4395,706 @@ def build_menu_a4_docx(
 	buf = io.BytesIO()
 	doc.save(buf)
 	return buf.getvalue()
+
+
+_A4_PIL_FONT_CACHE: dict[tuple[int, bool], Any] = {}
+
+
+def _load_a4_pil_font(size_px: int, bold: bool = False) -> Any:
+	"""A4 JPG çıktısı için Türkçe karakter destekli sistem TrueType yazı tipini önbellekli yükler."""
+	from PIL import ImageFont
+
+	key = (max(8, int(size_px)), bool(bold))
+	if key in _A4_PIL_FONT_CACHE:
+		return _A4_PIL_FONT_CACHE[key]
+
+	if bold:
+		candidates = [
+			"/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+			"/System/Library/Fonts/Supplemental/Tahoma Bold.ttf",
+			"/System/Library/Fonts/Supplemental/Verdana Bold.ttf",
+			"C:/Windows/Fonts/segoeuib.ttf",
+			"C:/Windows/Fonts/arialbd.ttf",
+			"C:/Windows/Fonts/calibrib.ttf",
+			"C:/Windows/Fonts/tahomabd.ttf",
+			"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+			"/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+		]
+	else:
+		candidates = [
+			"/System/Library/Fonts/Supplemental/Arial.ttf",
+			"/System/Library/Fonts/Supplemental/Tahoma.ttf",
+			"/System/Library/Fonts/Supplemental/Verdana.ttf",
+			"/Library/Fonts/Arial.ttf",
+			"C:/Windows/Fonts/segoeui.ttf",
+			"C:/Windows/Fonts/arial.ttf",
+			"C:/Windows/Fonts/calibri.ttf",
+			"C:/Windows/Fonts/tahoma.ttf",
+			"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+			"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+		]
+
+	font_obj = None
+	for fp in candidates:
+		try:
+			if Path(fp).is_file():
+				font_obj = ImageFont.truetype(fp, key[0])
+				break
+		except Exception:
+			continue
+	if font_obj is None:
+		font_obj = ImageFont.load_default()
+	_A4_PIL_FONT_CACHE[key] = font_obj
+	return font_obj
+
+
+def _clean_pil_text(raw: Any) -> str:
+	"""Standart TTF yazı tiplerinde kutu (□) olarak görünebilecek renkli emojileri temizler, Türkçe karakterleri korur."""
+	s = str(raw or "").replace("\ufe0f", "").replace("\u200d", "")
+	cleaned = "".join(ch for ch in s if ord(ch) <= 0xFFFF and ch not in ("\r",))
+	return re.sub(r" {2,}", " ", cleaned).strip()
+
+
+def _pil_text_size(draw: Any, text: str, font: Any) -> tuple[int, int]:
+	if not text:
+		return (0, 0)
+	try:
+		b = draw.textbbox((0, 0), text, font=font)
+		return (max(0, int(b[2] - b[0])), max(0, int(b[3] - b[1])))
+	except Exception:
+		return (len(text) * 8, 16)
+
+
+def _wrap_pil_lines(draw: Any, text: str, font: Any, max_width: int) -> list[str]:
+	"""Metni verilen piksel genişliğine sığacak şekilde kelime ve satır sonlarına göre böler."""
+	max_w = max(32, int(max_width))
+	out_lines: list[str] = []
+	for raw_para in str(text or "").split("\n"):
+		para = _clean_pil_text(raw_para)
+		if not para:
+			continue
+		words = para.split(" ")
+		cur = ""
+		for w in words:
+			if not w:
+				continue
+			cand = f"{cur} {w}".strip() if cur else w
+			cw, _ = _pil_text_size(draw, cand, font)
+			if cw <= max_w:
+				cur = cand
+			else:
+				if cur:
+					out_lines.append(cur)
+				ww, _ = _pil_text_size(draw, w, font)
+				if ww <= max_w:
+					cur = w
+				else:
+					chunk = ""
+					for ch in w:
+						if _pil_text_size(draw, chunk + ch, font)[0] <= max_w or not chunk:
+							chunk += ch
+						else:
+							out_lines.append(chunk)
+							chunk = ch
+					cur = chunk
+		if cur:
+			out_lines.append(cur)
+	return out_lines or [""]
+
+
+def build_menu_a4_jpg(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	*,
+	year_month: str,
+	scope: str = "monthly",
+	week_index: int = 0,
+	active_slots: list[str] | None = None,
+	show_kcal: bool = True,
+	show_carbs: bool = True,
+	show_allergens: bool = True,
+	include_weekends: bool = False,
+	layout_mode: str = "standard",
+	skip_empty_days: bool = True,
+	signers: list[tuple[str, str]] | None = None,
+	school_meta: dict[str, str] | None = None,
+	color_tone: str | None = None,
+	meal_page_mode: str = "combined",
+	page_orientation: str = "auto",
+	show_per_dish_nutrition: bool = False,
+	show_daily_total_col: bool = False,
+	selected_week_indices: list[int] | None = None,
+	week_list_mode: str = "flat",
+) -> bytes:
+	"""A4 Menü Önizleme görünümünü %100 çevrimdışı, yüksek çözünürlüklü kurumsal JPG ekran görüntüsü olarak üretir."""
+	from PIL import Image, ImageDraw
+
+	ctx_p = _prepare_a4_menu_context(
+		connect_db_fn,
+		year_month=year_month,
+		scope=scope,
+		week_index=week_index,
+		active_slots=active_slots,
+		include_weekends=include_weekends,
+		skip_empty_days=skip_empty_days,
+		school_meta=school_meta,
+		color_tone=color_tone,
+		meal_page_mode=meal_page_mode,
+		selected_week_indices=selected_week_indices,
+		week_list_mode=week_list_mode,
+	)
+	yy, mm = ctx_p["yy"], ctx_p["mm"]
+	meal_times = ctx_p["meal_times"]
+	plans = ctx_p["plans"]
+	page_groups = ctx_p["page_groups"]
+	scope_label = ctx_p["scope_label"]
+	meta = ctx_p["meta"]
+	sched = ctx_p["sched"]
+	eff_wknds = ctx_p["eff_wknds"]
+	ramazan_mode = bool(ctx_p.get("ramazan_mode"))
+	ramazan_times = ctx_p.get("ramazan_times") or {}
+	eff_week_list_mode = ctx_p["week_list_mode"]
+	slot_multi_page = bool(ctx_p.get("slot_multi_page"))
+
+	inst_top = _clean_pil_text(meta.get("institution_top_header") or "T.C. MİLLÎ EĞİTİM BAKANLIĞI")
+	school_nm = _clean_pil_text(meta.get("school_name") or "Okul / Kurum Yemekhanesi")
+	custom_board_note = _clean_pil_text(meta.get("cafeteria_board_note") or "")
+	footer_note = (
+		custom_board_note
+		or "* Gıda alerjisi veya özel beslenme gereksinimi (Çölyak, Tip 1 Diyabet vb.) bulunan öğrencilerimiz için okul reviri ile koordineli alternatif sunum uygulanmaktadır."
+	)
+	logo_bytes = _decode_school_logo_bytes(meta)
+	logo_pil = None
+	if logo_bytes:
+		try:
+			lg = Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
+			lg.thumbnail((150, 74), Image.Resampling.LANCZOS)
+			logo_pil = lg
+		except Exception:
+			logo_pil = None
+
+	sig_list, sig_right_only = _normalize_signers_for_render(signers, meta)
+
+	is_compact = (layout_mode == "compact_one_page")
+	is_grid = (layout_mode == "weekly_grid")
+	max_slots_on_any_page = max(len(pg["slots"]) for pg in page_groups)
+	dense_cols = (not is_grid) and max_slots_on_any_page >= 3
+	single_week_each_page = (
+		scope == "weekly"
+		or eff_week_list_mode == "page_per_week"
+		or (ctx_p["selected_week_indices"] is not None and len(ctx_p["selected_week_indices"]) == 1)
+	)
+
+	orient_req = str(page_orientation or meta.get("cafeteria_a4_orientation") or "auto").strip().lower()
+	if orient_req in ("portrait", "landscape"):
+		is_landscape = (orient_req == "landscape")
+	else:
+		is_landscape = is_grid or (max_slots_on_any_page >= 2 and not single_week_each_page)
+
+	sheet_w = 1754 if is_landscape else 1240
+	min_sheet_h = 1240 if is_landscape else 1754
+	pad_x = 46 if is_compact else 68
+	pad_y = 38 if is_compact else 58
+	inner_w = sheet_w - 2 * pad_x
+
+	f_inst = _load_a4_pil_font(15 if is_compact else 16, bold=False)
+	f_school = _load_a4_pil_font(22 if is_compact else 25, bold=True)
+	f_title = _load_a4_pil_font(18 if is_compact else 20, bold=True)
+	f_sched = _load_a4_pil_font(14 if is_compact else 15, bold=False)
+	f_wk_hdr = _load_a4_pil_font(15 if is_compact else 17, bold=True)
+	f_wk_sub = _load_a4_pil_font(13 if is_compact else 14, bold=True)
+	f_th = _load_a4_pil_font(14 if (is_compact or dense_cols) else 16, bold=True)
+	f_th_sub = _load_a4_pil_font(12 if (is_compact or dense_cols) else 13, bold=False)
+	f_dt = _load_a4_pil_font(13 if is_compact else 15, bold=True)
+	f_dt_sub = _load_a4_pil_font(12 if is_compact else 13, bold=False)
+	f_wk_tag = _load_a4_pil_font(11 if is_compact else 12, bold=True)
+	f_dish = _load_a4_pil_font(13 if (is_compact or dense_cols) else 15, bold=True)
+	f_pill = _load_a4_pil_font(11 if (is_compact or dense_cols) else 13, bold=True)
+	f_note = _load_a4_pil_font(13 if is_compact else 14, bold=False)
+	f_sig_r = _load_a4_pil_font(14 if is_compact else 16, bold=True)
+	f_sig_n = _load_a4_pil_font(14 if is_compact else 15, bold=True)
+	f_sig_l = _load_a4_pil_font(12 if is_compact else 13, bold=False)
+
+	cell_px = 8 if is_compact else 11
+	cell_py = 5 if is_compact else 8
+	line_gap = 3 if is_compact else 4
+	pill_h = 19 if (is_compact or dense_cols) else 22
+
+	scratch = Image.new("RGB", (64, 64), (255, 255, 255))
+	s_draw = ImageDraw.Draw(scratch)
+
+	def _build_meal_pills(rec: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+		parts = _extract_meal_display_parts(
+			rec,
+			show_kcal=show_kcal,
+			show_carbs=show_carbs,
+			show_allergens=show_allergens,
+			show_per_dish_nutrition=show_per_dish_nutrition,
+		)
+		pills: list[dict[str, Any]] = []
+		if parts["has_kcal"]:
+			pills.append({"text": f"{parts['kv']:g} kcal", "fg": (146, 64, 14), "bg": (255, 251, 235), "bd": (245, 158, 11)})
+		if parts["has_carbs"]:
+			pills.append({"text": f"{parts['cv']:g} g Karb.", "fg": (30, 64, 175), "bg": (239, 246, 255), "bd": (96, 165, 250)})
+		if parts["show_allergens"]:
+			if parts["als"]:
+				al_clean = " · ".join(_clean_pil_text(a) for a in parts["als"])
+				pills.append({"text": f"! {al_clean}", "fg": (153, 27, 27), "bg": (255, 245, 245), "bd": (248, 113, 113)})
+			else:
+				pills.append({"text": "✓ Alerjen: Yok", "fg": (22, 101, 52), "bg": (240, 253, 244), "bd": (134, 239, 172)})
+		if parts["alt_note"]:
+			pills.append({"text": f"İkame: {_clean_pil_text(parts['alt_note'])}", "fg": (15, 118, 110), "bg": (240, 253, 250), "bd": (94, 234, 212)})
+		return _clean_pil_text(parts["dishes_inline"]), pills
+
+	def _layout_pills(pills: list[dict[str, Any]], avail_w: int) -> tuple[list[list[dict[str, Any]]], int]:
+		if not pills:
+			return [], 0
+		rows_p: list[list[dict[str, Any]]] = []
+		cur_r: list[dict[str, Any]] = []
+		cur_w = 0
+		for p in pills:
+			txt = p["text"]
+			tw, _ = _pil_text_size(s_draw, txt, f_pill)
+			pw = min(avail_w, tw + 14)
+			item = {**p, "w": pw}
+			if cur_r and cur_w + 5 + pw > avail_w:
+				rows_p.append(cur_r)
+				cur_r = [item]
+				cur_w = pw
+			else:
+				cur_w = (cur_w + 5 + pw) if cur_r else pw
+				cur_r.append(item)
+		if cur_r:
+			rows_p.append(cur_r)
+		tot_h = 6 + len(rows_p) * pill_h + max(0, len(rows_p) - 1) * 4
+		return rows_p, tot_h
+
+	def _draw_meal_box(draw_obj: Any, x0: int, y0: int, col_w: int, dish_lines: list[str], pill_rows: list[list[dict[str, Any]]]) -> int:
+		cy = y0
+		dish_line_h = _pil_text_size(draw_obj, "Ay", f_dish)[1] + line_gap
+		for dl in dish_lines:
+			draw_obj.text((x0, cy), dl, font=f_dish, fill=(15, 23, 42))
+			cy += dish_line_h
+		if pill_rows:
+			cy += 2
+			for sx in range(x0, x0 + col_w - 2, 8):
+				draw_obj.line([(sx, cy), (min(x0 + col_w - 2, sx + 4), cy)], fill=(180, 192, 208), width=1)
+			cy += 5
+			for pr in pill_rows:
+				px = x0
+				for p_it in pr:
+					pw = p_it["w"]
+					draw_obj.rounded_rectangle([px, cy, px + pw, cy + pill_h], radius=5, fill=p_it["bg"], outline=p_it["bd"], width=1)
+					txt_fit = p_it["text"]
+					while len(txt_fit) > 4 and _pil_text_size(draw_obj, txt_fit, f_pill)[0] > pw - 10:
+						txt_fit = txt_fit[:-2] + "…"
+					_, th_p = _pil_text_size(draw_obj, txt_fit, f_pill)
+					draw_obj.text((px + 6, cy + max(2, (pill_h - th_p) // 2 - 1)), txt_fit, font=f_pill, fill=p_it["fg"])
+					px += pw + 5
+				cy += pill_h + 4
+		return cy
+
+	days_names_s = ", ".join(nm[:3] for nm in sched["weekday_names"])
+	multi_page = len(page_groups) > 1
+	sheet_images: list[Any] = []
+
+	for pg_idx, pg in enumerate(page_groups):
+		pg_slots = pg["slots"]
+		pg_days = pg["days"]
+		pg_cnt = pg["meal_count"]
+		wk_sub_lbl = _clean_pil_text(pg.get("week_sub_label") or "")
+		pg_styles, _ = _build_week_day_style_map(
+			pg_days,
+			start_week_idx=ctx_p["start_wk_for_styles"],
+			color_tone=ctx_p["eff_tone"],
+		)
+		if wk_sub_lbl:
+			slots_part = f" · {' & '.join(pg_slots)}" if slot_multi_page else ""
+			pg_title = _clean_pil_text(f"{ctx_p['month_title']} Yemek Menüsü — {wk_sub_lbl}{slots_part} ({pg_cnt} Öğün)")
+			pg_slot_times = [f"{sl}: {meal_times.get(sl, '')}" if meal_times.get(sl) else sl for sl in pg_slots]
+			pg_sched = f"Haftalık Hizmet: {sched['days_per_week']} Gün ({days_names_s}) · Sayfa ({pg_idx + 1}/{len(page_groups)}) · " + " | ".join(pg_slot_times)
+			if ramazan_mode:
+				pg_sched += f" · Ramazan Modu ({ctx_p['ramazan_province']} İftar & Sahur Saatleri)"
+		elif multi_page:
+			slots_title_str = " & ".join(pg_slots)
+			rng_part = f"{ctx_p['range_txt']} · " if ctx_p["range_txt"] else ""
+			pg_title = _clean_pil_text(f"{ctx_p['base_scope_prefix']} — {slots_title_str} ({rng_part}{pg_cnt} Öğün)")
+			pg_slot_times = [f"{sl}: {meal_times.get(sl, '')}" if meal_times.get(sl) else sl for sl in pg_slots]
+			pg_sched = f"Haftalık Hizmet: {sched['days_per_week']} Gün ({days_names_s}) · Öğün ({pg_idx + 1}/{len(page_groups)}): " + " | ".join(pg_slot_times)
+			if ramazan_mode:
+				pg_sched += f" · Ramazan Modu ({ctx_p['ramazan_province']} İftar & Sahur Saatleri)"
+		else:
+			pg_title = _clean_pil_text(scope_label)
+			pg_sched = _clean_pil_text(ctx_p["schedule_line"])
+
+		# Önce içerik yüksekliğini hesaplamak için çizim planı oluştur
+		antet_h = (logo_pil.height + 8 if logo_pil else 0) + 98
+
+		def _measure_and_draw_table(target_draw: Any | None, start_y: int, seq_days: list[dict[str, Any]], grid_mode: bool) -> int:
+			cur_y = start_y
+			dish_lh = _pil_text_size(s_draw, "Ay", f_dish)[1] + line_gap
+			dt_lh = _pil_text_size(s_draw, "Ay", f_dt)[1] + 3
+			dts_lh = _pil_text_size(s_draw, "Ay", f_dt_sub)[1] + 2
+
+			if not seq_days:
+				hdr_h = 38
+				emp_h = 52
+				if target_draw is not None:
+					target_draw.rectangle([pad_x, cur_y, pad_x + inner_w, cur_y + hdr_h], fill=(15, 118, 110), outline=(148, 163, 184), width=1)
+					ht_w, ht_h = _pil_text_size(target_draw, "Menü Tablosu", f_th)
+					target_draw.text((pad_x + (inner_w - ht_w) // 2, cur_y + (hdr_h - ht_h) // 2), "Menü Tablosu", font=f_th, fill=(255, 255, 255))
+					target_draw.rectangle([pad_x, cur_y + hdr_h, pad_x + inner_w, cur_y + hdr_h + emp_h], fill=(248, 250, 252), outline=(148, 163, 184), width=1)
+					msg = "Bu dönem için öğün girilmiş gün bulunamadı."
+					mw, mh = _pil_text_size(target_draw, msg, f_note)
+					target_draw.text((pad_x + (inner_w - mw) // 2, cur_y + hdr_h + (emp_h - mh) // 2), msg, font=f_note, fill=(100, 116, 139))
+				return cur_y + hdr_h + emp_h
+
+			if grid_mode:
+				wd_cols = sorted({int(d["weekday"]) for d in seq_days}) or [0, 1, 2, 3, 4]
+				n_cols = len(wd_cols)
+				col_widths = [inner_w // n_cols] * n_cols
+				col_widths[-1] = inner_w - sum(col_widths[:-1])
+				hdr_h = 36
+				if target_draw is not None:
+					cx = pad_x
+					for ci, wd in enumerate(wd_cols):
+						cw = col_widths[ci]
+						target_draw.rectangle([cx, cur_y, cx + cw, cur_y + hdr_h], fill=(15, 118, 110), outline=(148, 163, 184), width=1)
+						lbl = TR_WEEKDAYS_SHORT[wd]
+						lw, lh = _pil_text_size(target_draw, lbl, f_th)
+						target_draw.text((cx + (cw - lw) // 2, cur_y + (hdr_h - lh) // 2), lbl, font=f_th, fill=(255, 255, 255))
+						cx += cw
+				cur_y += hdr_h
+
+				grid_weeks = _build_weekly_grid_rows(seq_days, eff_wknds or any(w >= 5 for w in wd_cols))
+				sl_lh = _pil_text_size(s_draw, "Ay", f_dt_sub)[1] + 3
+				for wk_dict in grid_weeks:
+					cell_layouts: list[dict[str, Any] | None] = []
+					row_h = 62
+					for ci, wd in enumerate(wd_cols):
+						cw = col_widths[ci]
+						avail_w = max(40, cw - 2 * cell_px)
+						d = wk_dict.get(wd)
+						if not d:
+							cell_layouts.append(None)
+							continue
+						d_iso = d["date_iso"]
+						st = pg_styles.get(d_iso, {})
+						rt_d = ramazan_times.get(d_iso) if ramazan_mode else None
+						ram_txt = f"Sahur: {rt_d['sahur']} · İftar: {rt_d['iftar']}" if rt_d else ""
+						ram_lines = _wrap_pil_lines(s_draw, ram_txt, f_dt_sub, avail_w) if ram_txt else []
+						ch = cell_py * 2 + dt_lh + 6 + (len(ram_lines) * dts_lh if ram_lines else 0)
+						slot_blocks = []
+						for sl in pg_slots:
+							rec = plans.get((d_iso, sl))
+							if rec and rec.get("dish_names"):
+								tm_s = f" ({meal_times[sl]})" if meal_times.get(sl) else ""
+								sl_hdr = f"{sl}{tm_s}" if (len(pg_slots) > 1 or tm_s) else ""
+								d_str, pills = _build_meal_pills(rec)
+								d_lines = _wrap_pil_lines(s_draw, d_str, f_dish, avail_w)
+								p_rows, p_h = _layout_pills(pills, avail_w)
+								bh = (sl_lh if sl_hdr else 0) + len(d_lines) * dish_lh + p_h + 6
+								slot_blocks.append({"hdr": sl_hdr, "d_lines": d_lines, "p_rows": p_rows, "empty": False})
+								ch += bh
+							else:
+								slot_blocks.append({"empty": True})
+								ch += dish_lh + 4
+						row_h = max(row_h, ch)
+						cell_layouts.append({
+							"d": d,
+							"st": st,
+							"ram_lines": ram_lines,
+							"slot_blocks": slot_blocks,
+						})
+
+					if target_draw is not None:
+						cx = pad_x
+						for ci, cl in enumerate(cell_layouts):
+							cw = col_widths[ci]
+							avail_w = max(40, cw - 2 * cell_px)
+							if cl is None:
+								target_draw.rectangle([cx, cur_y, cx + cw, cur_y + row_h], fill=(248, 250, 252), outline=(148, 163, 184), width=1)
+								ew, eh = _pil_text_size(target_draw, "—", f_dish)
+								target_draw.text((cx + (cw - ew) // 2, cur_y + (row_h - eh) // 2), "—", font=f_dish, fill=(100, 116, 139))
+							else:
+								d = cl["d"]
+								st = cl["st"]
+								bg_rgb = _hex_to_rgb_tuple(st.get("bg_hex", "#FEF9C3"))
+								acc_rgb = _hex_to_rgb_tuple(st.get("accent_hex", "#CA8A04"))
+								fg_rgb = st.get("date_fg_rgb", (15, 23, 42))
+								wk_num = st.get("week_num", 1)
+								target_draw.rectangle([cx, cur_y, cx + cw, cur_y + row_h], fill=bg_rgb, outline=(148, 163, 184), width=1)
+								target_draw.rectangle([cx + 1, cur_y + 1, cx + cw - 1, cur_y + 4], fill=acc_rgb)
+								ty = cur_y + cell_py + 2
+								dt_s = f"{d['day_num']:02d}.{mm:02d}.{yy} ({wk_num}. Hft)"
+								target_draw.text((cx + cell_px, ty), dt_s, font=f_dt, fill=fg_rgb)
+								ty += dt_lh
+								for rl in cl["ram_lines"]:
+									target_draw.text((cx + cell_px, ty), rl, font=f_dt_sub, fill=(15, 118, 110))
+									ty += dts_lh
+								target_draw.line([(cx + cell_px, ty + 1), (cx + cw - cell_px, ty + 1)], fill=acc_rgb, width=1)
+								ty += 5
+								for sb in cl["slot_blocks"]:
+									if sb.get("empty"):
+										target_draw.text((cx + cell_px, ty), "—", font=f_dish, fill=(100, 116, 139))
+										ty += dish_lh + 4
+									else:
+										if sb["hdr"]:
+											target_draw.text((cx + cell_px, ty), _clean_pil_text(sb["hdr"]), font=f_dt_sub, fill=(15, 118, 110))
+											ty += sl_lh
+										ty = _draw_meal_box(target_draw, cx + cell_px, ty, avail_w, sb["d_lines"], sb["p_rows"]) + 4
+							cx += cw
+					cur_y += row_h
+				return cur_y
+
+			# Liste modu (standard / compact_one_page)
+			show_tot_col = show_daily_total_col and (show_kcal or show_carbs) and len(pg_slots) > 1
+			dt_col_w = 186 if ramazan_mode else 166
+			tot_col_w = 118 if show_tot_col else 0
+			rem_w = max(120, inner_w - dt_col_w - tot_col_w)
+			slot_ws = [rem_w // max(1, len(pg_slots))] * len(pg_slots)
+			if slot_ws:
+				slot_ws[-1] = rem_w - sum(slot_ws[:-1])
+			col_widths = [dt_col_w] + slot_ws + ([tot_col_w] if show_tot_col else [])
+
+			has_any_slot_time = any(bool(meal_times.get(sl)) for sl in pg_slots)
+			hdr_h = 46 if has_any_slot_time else 36
+			if target_draw is not None:
+				cx = pad_x
+				hdr_items = [("Tarih / Gün", "")] + [(sl, str(meal_times.get(sl) or "")) for sl in pg_slots] + ([("Günlük Toplam", "")] if show_tot_col else [])
+				for ci, (h_main, h_sub) in enumerate(hdr_items):
+					cw = col_widths[ci]
+					target_draw.rectangle([cx, cur_y, cx + cw, cur_y + hdr_h], fill=(15, 118, 110), outline=(148, 163, 184), width=1)
+					hm_c = _clean_pil_text(h_main)
+					mw, mh = _pil_text_size(target_draw, hm_c, f_th)
+					if h_sub:
+						hs_c = _clean_pil_text(h_sub)
+						sw, sh = _pil_text_size(target_draw, hs_c, f_th_sub)
+						tot_th = mh + 2 + sh
+						hy = cur_y + max(3, (hdr_h - tot_th) // 2)
+						target_draw.text((cx + (cw - mw) // 2, hy), hm_c, font=f_th, fill=(255, 255, 255))
+						target_draw.text((cx + (cw - sw) // 2, hy + mh + 2), hs_c, font=f_th_sub, fill=(226, 232, 240))
+					else:
+						target_draw.text((cx + (cw - mw) // 2, cur_y + (hdr_h - mh) // 2), hm_c, font=f_th, fill=(255, 255, 255))
+					cx += cw
+			cur_y += hdr_h
+
+			for d in seq_days:
+				d_iso = d["date_iso"]
+				st = pg_styles.get(d_iso, {})
+				bg_rgb = _hex_to_rgb_tuple(st.get("bg_hex", "#FEF9C3"))
+				acc_rgb = _hex_to_rgb_tuple(st.get("accent_hex", "#CA8A04"))
+				fg_rgb = st.get("date_fg_rgb", (15, 23, 42))
+				wk_num = st.get("week_num", 1)
+				rt_d = ramazan_times.get(d_iso) if ramazan_mode else None
+				ram_lines: list[str] = []
+				if rt_d:
+					if is_compact:
+						ram_lines = _wrap_pil_lines(s_draw, f"Sahur: {rt_d['sahur']} · İftar: {rt_d['iftar']}", f_dt_sub, dt_col_w - 2 * cell_px - 4)
+					else:
+						ram_lines = [f"Sahur: {rt_d['sahur']}", f"İftar: {rt_d['iftar']}"]
+
+				dt_h = cell_py * 2 + dt_lh + dts_lh + (len(ram_lines) * dts_lh + 4 if ram_lines else 0)
+				slot_layouts = []
+				day_kcal = 0.0
+				day_carbs = 0.0
+				row_h = max(38 if is_compact else 46, dt_h)
+
+				for si, sl in enumerate(pg_slots):
+					sw = slot_ws[si]
+					avail_sw = max(44, sw - 2 * cell_px)
+					rec = plans.get((d_iso, sl))
+					if rec and rec.get("dish_names"):
+						day_kcal += _safe_float(rec.get("total_kcal"), 0.0)
+						day_carbs += _safe_float(rec.get("total_carbs_g"), 0.0)
+						d_str, pills = _build_meal_pills(rec)
+						d_lines = _wrap_pil_lines(s_draw, d_str, f_dish, avail_sw)
+						p_rows, p_h = _layout_pills(pills, avail_sw)
+						sh = cell_py * 2 + len(d_lines) * dish_lh + p_h
+						row_h = max(row_h, sh)
+						slot_layouts.append({"empty": False, "d_lines": d_lines, "p_rows": p_rows, "avail_w": avail_sw})
+					else:
+						slot_layouts.append({"empty": True, "avail_w": avail_sw})
+
+				if target_draw is not None:
+					# Tarih sütunu
+					cx = pad_x
+					target_draw.rectangle([cx, cur_y, cx + dt_col_w, cur_y + row_h], fill=bg_rgb, outline=(148, 163, 184), width=1)
+					target_draw.rectangle([cx + 1, cur_y + 1, cx + 5, cur_y + row_h - 1], fill=acc_rgb)
+					tx = cx + cell_px + 4
+					ty = cur_y + cell_py
+					dt_main = f"{d['day_num']:02d}.{mm:02d}.{yy}"
+					target_draw.text((tx, ty), dt_main, font=f_dt, fill=fg_rgb)
+					dm_w, _ = _pil_text_size(target_draw, dt_main, f_dt)
+					wk_txt = f"{wk_num}. Hft"
+					wtw, wth = _pil_text_size(target_draw, wk_txt, f_wk_tag)
+					bx = tx + dm_w + 5
+					if bx + wtw + 8 < cx + dt_col_w - 4:
+						target_draw.rounded_rectangle([bx, ty + 1, bx + wtw + 8, ty + wth + 5], radius=4, fill=(255, 255, 255), outline=acc_rgb, width=1)
+						target_draw.text((bx + 4, ty + 2), wk_txt, font=f_wk_tag, fill=fg_rgb)
+					ty += dt_lh
+					target_draw.text((tx, ty), _clean_pil_text(d["weekday_name"]), font=f_dt_sub, fill=fg_rgb)
+					ty += dts_lh
+					if ram_lines:
+						ty += 2
+						for rl in ram_lines:
+							target_draw.text((tx, ty), rl, font=f_dt_sub, fill=(15, 118, 110))
+							ty += dts_lh
+					cx += dt_col_w
+
+					# Öğün sütunları
+					for si, sl_lay in enumerate(slot_layouts):
+						sw = slot_ws[si]
+						fill_c = (248, 250, 252) if sl_lay["empty"] else bg_rgb
+						target_draw.rectangle([cx, cur_y, cx + sw, cur_y + row_h], fill=fill_c, outline=(148, 163, 184), width=1)
+						if sl_lay["empty"]:
+							ew, eh = _pil_text_size(target_draw, "—", f_dish)
+							target_draw.text((cx + (sw - ew) // 2, cur_y + (row_h - eh) // 2), "—", font=f_dish, fill=(100, 116, 139))
+						else:
+							_draw_meal_box(target_draw, cx + cell_px, cur_y + cell_py, sl_lay["avail_w"], sl_lay["d_lines"], sl_lay["p_rows"])
+						cx += sw
+
+					if show_tot_col:
+						target_draw.rectangle([cx, cur_y, cx + tot_col_w, cur_y + row_h], fill=bg_rgb, outline=(148, 163, 184), width=1)
+						t_lines = []
+						if show_kcal and day_kcal > 0:
+							t_lines.append((f"{day_kcal:g} kcal", fg_rgb, f_dt))
+						if show_carbs and (day_carbs > 0 or day_kcal > 0):
+							t_lines.append((f"{day_carbs:g} g Karb.", (30, 64, 175), f_dt_sub))
+						if not t_lines:
+							t_lines.append(("—", (100, 116, 139), f_dt))
+						tot_lh_sum = len(t_lines) * dt_lh
+						ty_t = cur_y + max(cell_py, (row_h - tot_lh_sum) // 2)
+						for tl_s, tl_c, tl_f in t_lines:
+							tw_t, _ = _pil_text_size(target_draw, tl_s, tl_f)
+							target_draw.text((cx + (tot_col_w - tw_t) // 2, ty_t), tl_s, font=tl_f, fill=tl_c)
+							ty_t += dt_lh
+
+				cur_y += row_h
+			return cur_y
+
+		def _measure_and_draw_sheet_body(target_draw: Any | None, start_y: int) -> int:
+			cur_y = start_y
+			if eff_week_list_mode == "grouped_weeks" and pg_days:
+				wk_blocks = _group_days_into_week_blocks(pg_days, pg_styles, plans, pg_slots, yy, mm)
+				grp_gap = 12 if is_compact else 18
+				hdr_bar_h = 30 if is_compact else 34
+				for idx_wb, wb in enumerate(wk_blocks):
+					if idx_wb > 0:
+						cur_y += grp_gap
+					if target_draw is not None:
+						l_rgb = _hex_to_rgb_tuple(wb["light_hex"])
+						a_rgb = _hex_to_rgb_tuple(wb["accent_hex"])
+						fg_rgb = wb["date_fg_rgb"]
+						target_draw.rectangle([pad_x, cur_y, pad_x + inner_w, cur_y + hdr_bar_h], fill=l_rgb, outline=(148, 163, 184), width=1)
+						target_draw.rectangle([pad_x + 1, cur_y + 1, pad_x + 7, cur_y + hdr_bar_h - 1], fill=a_rgb)
+						wt_s = _clean_pil_text(wb["header_title"])
+						ws_s = f"{len(wb['days'])} Gün · {wb['meal_count']} Öğün"
+						_, wth = _pil_text_size(target_draw, wt_s, f_wk_hdr)
+						wsw, wsh = _pil_text_size(target_draw, ws_s, f_wk_sub)
+						target_draw.text((pad_x + 15, cur_y + (hdr_bar_h - wth) // 2), wt_s, font=f_wk_hdr, fill=fg_rgb)
+						target_draw.text((pad_x + inner_w - wsw - 12, cur_y + (hdr_bar_h - wsh) // 2), ws_s, font=f_wk_sub, fill=fg_rgb)
+					cur_y += hdr_bar_h
+					cur_y = _measure_and_draw_table(target_draw, cur_y, wb["days"], is_grid)
+				return cur_y
+			return _measure_and_draw_table(target_draw, cur_y, pg_days, is_grid)
+
+		note_lines = _wrap_pil_lines(s_draw, footer_note, f_note, inner_w)
+		note_h = len(note_lines) * (_pil_text_size(s_draw, "Ay", f_note)[1] + 3) + 12
+		sig_h = (92 if is_compact else 112) if sig_list else 12
+
+		measured_tables_end = _measure_and_draw_sheet_body(None, pad_y + antet_h)
+		natural_h = measured_tables_end + note_h + sig_h + pad_y
+		sheet_h = max(min_sheet_h, natural_h)
+
+		sheet_img = Image.new("RGB", (sheet_w, sheet_h), (255, 255, 255))
+		draw = ImageDraw.Draw(sheet_img)
+
+		# Antet & Okul Logosu
+		ay = pad_y
+		if logo_pil is not None:
+			lx = (sheet_w - logo_pil.width) // 2
+			sheet_img.paste(logo_pil, (lx, ay), logo_pil)
+			ay += logo_pil.height + 8
+
+		for ant_txt, ant_font, ant_col, after_sp in [
+			(inst_top, f_inst, (100, 116, 139), 5),
+			(school_nm.upper(), f_school, (15, 118, 110), 5),
+			(pg_title, f_title, (30, 41, 59), 5),
+			(pg_sched, f_sched, (71, 85, 105), 10),
+		]:
+			for ln_a in _wrap_pil_lines(draw, ant_txt, ant_font, inner_w):
+				aw, ah = _pil_text_size(draw, ln_a, ant_font)
+				draw.text(((sheet_w - aw) // 2, ay), ln_a, font=ant_font, fill=ant_col)
+				ay += ah + 2
+			ay += after_sp - 2
+
+		draw.line([(pad_x, ay), (pad_x + inner_w, ay)], fill=(15, 118, 110), width=3)
+		ay += 14
+
+		# Tablolar
+		after_tbl_y = _measure_and_draw_sheet_body(draw, ay)
+
+		# Pano Dipnotu
+		ny = after_tbl_y + 10
+		note_lh = _pil_text_size(draw, "Ay", f_note)[1] + 3
+		for nl in note_lines:
+			draw.text((pad_x, ny), nl, font=f_note, fill=(71, 85, 105))
+			ny += note_lh
+
+		# İmza Bloğu
+		if sig_list:
+			sig_y = max(ny + (14 if is_compact else 24), sheet_h - pad_y - 76)
+			if sig_y + 72 > sheet_h - 16:
+				sig_y = ny + 14
+			if sig_right_only:
+				bw = int(inner_w * 0.34)
+				boxes = [(pad_x + inner_w - bw, bw, sig_list[0][0], sig_list[0][1])]
+			else:
+				gap_s = 28
+				n_s = len(sig_list)
+				bw = (inner_w - gap_s * max(0, n_s - 1)) // max(1, n_s)
+				boxes = [
+					(pad_x + i_s * (bw + gap_s), bw, r_s, p_s)
+					for i_s, (r_s, p_s) in enumerate(sig_list)
+				]
+			for bx_s, bw_s, role_s, per_s in boxes:
+				draw.line([(bx_s, sig_y), (bx_s + bw_s, sig_y)], fill=(148, 163, 184), width=2)
+				r_clean = _clean_pil_text(role_s)
+				p_clean = _clean_pil_text(per_s or "................................")
+				rw, rh = _pil_text_size(draw, r_clean, f_sig_r)
+				pw, ph = _pil_text_size(draw, p_clean, f_sig_n)
+				iw, _ = _pil_text_size(draw, "İmza / Tarih", f_sig_l)
+				draw.text((bx_s + (bw_s - rw) // 2, sig_y + 7), r_clean, font=f_sig_r, fill=(30, 41, 59))
+				draw.text((bx_s + (bw_s - pw) // 2, sig_y + 7 + rh + 4), p_clean, font=f_sig_n, fill=(15, 118, 110))
+				draw.text((bx_s + (bw_s - iw) // 2, sig_y + 7 + rh + ph + 18), "İmza / Tarih", font=f_sig_l, fill=(100, 116, 139))
+
+		sheet_images.append(sheet_img)
+
+	# Tüm A4 sayfalarını canlı önizleme sahnesi (#f1f5f9) üzerine hafif gölge ile diz
+	stage_pad = 24
+	sheet_gap = 28
+	total_w = sheet_w + 2 * stage_pad
+	total_h = 2 * stage_pad + sum(im.height for im in sheet_images) + sheet_gap * max(0, len(sheet_images) - 1)
+	canvas = Image.new("RGB", (total_w, total_h), (241, 245, 249))
+	c_draw = ImageDraw.Draw(canvas)
+
+	cy_stage = stage_pad
+	for im in sheet_images:
+		c_draw.rectangle(
+			[stage_pad + 5, cy_stage + 6, stage_pad + im.width + 5, cy_stage + im.height + 6],
+			fill=(216, 224, 234),
+		)
+		canvas.paste(im, (stage_pad, cy_stage))
+		c_draw.rectangle(
+			[stage_pad, cy_stage, stage_pad + im.width - 1, cy_stage + im.height - 1],
+			outline=(203, 213, 225),
+			width=2,
+		)
+		cy_stage += im.height + sheet_gap
+
+	out_buf = io.BytesIO()
+	canvas.save(out_buf, format="JPEG", quality=93, subsampling=0, optimize=True)
+	return out_buf.getvalue()
 
 
 # ==============================================================================
@@ -4802,6 +5756,7 @@ def build_allergy_kitchen_prep_docx(
 	buf = io.BytesIO()
 	doc.save(buf)
 	return buf.getvalue()
+
 
 
 def _aggregate_ingredients_for_dates(
@@ -5559,6 +6514,7 @@ def build_tender_summary_docx(
 	buf = io.BytesIO()
 	doc.save(buf)
 	return buf.getvalue()
+
 
 
 def build_purchase_analytics_excel(analytics: dict[str, Any], period_label: str = "") -> bytes:
@@ -7588,6 +8544,7 @@ def build_payment_receipt_docx(
 	return buf.getvalue()
 
 
+
 def get_budget_and_pnl_summary(
 	connect_db_fn: Callable[[], sqlite3.Connection],
 	year_month: str,
@@ -7733,6 +8690,7 @@ def build_cash_handover_docx(
 	buf = io.BytesIO()
 	doc.save(buf)
 	return buf.getvalue()
+
 
 
 def build_cafeteria_full_workbook_excel(connect_db_fn: Callable[[], sqlite3.Connection], year_month: str) -> bytes:
@@ -9174,16 +10132,69 @@ def _render_tab_menu_planner(
 	# ALT SEKME 3: A4 ÇIKTI & CANLI ÖNİZLEME STÜDYOSU (SOL AYAR + SAĞ KAĞIT)
 	# =========================================================================
 	with mp_tabs[2]:
-		st_left, st_right = ui.columns([1.06, 2.14], vertical_alignment="top")
+		all_wk_indices = list(range(len(weeks)))
+		wk_sel_state_key = f"caf_print_sel_weeks_{sel_ym}"
+		if wk_sel_state_key not in ui.session_state:
+			ui.session_state[wk_sel_state_key] = list(all_wk_indices)
+		else:
+			cur_raw_wks = ui.session_state.get(wk_sel_state_key) or []
+			sanitized_wks = [int(x) for x in cur_raw_wks if (isinstance(x, int) or str(x).isdigit()) and 0 <= int(x) < len(weeks)]
+			if sanitized_wks != cur_raw_wks:
+				ui.session_state[wk_sel_state_key] = sanitized_wks
+
+		st_left, st_right = ui.columns([1.08, 2.12], vertical_alignment="top")
 		with st_left:
 			with ui.container(border=True):
 				ui.markdown("##### 🎛️ A4 Görünüm & Sayfa Düzeni")
-				pr_scope = ui.radio(
-					"Çıktı Kapsamı",
-					["📅 Tüm Ay", "🗓️ Seçili Hafta"],
-					horizontal=True,
-					key="caf_print_scope",
+				qk_w1, qk_w2 = ui.columns(2)
+				with qk_w1:
+					if ui.button(
+						"📅 Tüm Haftaları Seç",
+						key="caf_btn_print_all_wks",
+						use_container_width=True,
+						help="Ayın tüm haftalarını A4 çıktısına dahil et",
+					):
+						ui.session_state[wk_sel_state_key] = list(all_wk_indices)
+						ui.rerun()
+				with qk_w2:
+					if ui.button(
+						f"📍 Sadece {wk_idx + 1}. Hafta",
+						key="caf_btn_print_cur_wk",
+						use_container_width=True,
+						help="Yalnızca planlayıcıda açık olan aktif haftayı seç",
+					):
+						ui.session_state[wk_sel_state_key] = [wk_idx]
+						ui.rerun()
+
+				picked_wk_raw = ui.multiselect(
+					"🗓️ Çıktıya Alınacak Haftalar",
+					all_wk_indices,
+					default=list(ui.session_state.get(wk_sel_state_key) or all_wk_indices),
+					format_func=lambda idx: wk_labels[int(idx)] if 0 <= int(idx) < len(wk_labels) else f"{int(idx) + 1}. Hafta",
+					placeholder="Çıktıda yer alacak haftaları seçin...",
+					key=wk_sel_state_key,
+					help="İstediğiniz bir veya birden fazla haftayı seçerek yalnızca o haftaların A4 menü çıktısını alabilirsiniz.",
 				)
+				chosen_wk_idxs = sorted({
+					int(x) for x in (picked_wk_raw or [])
+					if (isinstance(x, int) or str(x).isdigit()) and 0 <= int(x) < len(weeks)
+				})
+				if not chosen_wk_idxs:
+					ui.warning("⚠️ Çıktı için en az bir hafta seçiniz.")
+
+				wk_list_keys = list(A4_WEEK_LIST_MODES.keys())
+				def_wlm = str(app_cfg.get("cafeteria_a4_week_list_mode") or "flat")
+				if def_wlm not in A4_WEEK_LIST_MODES:
+					def_wlm = "flat"
+				pr_week_list_mode = ui.radio(
+					"📋 Liste Görünüm Şekli",
+					wk_list_keys,
+					index=wk_list_keys.index(def_wlm),
+					format_func=lambda k: A4_WEEK_LIST_MODES[k],
+					key="caf_print_week_list_mode",
+					help="Menünün düz yukarıdan aşağıya tek tablo halinde mi, hafta hafta ayrılmış bloklar halinde mi yoksa her haftanın ayrı bir A4 sayfasında mı görüneceğini belirler.",
+				)
+
 				pr_layout_lbl = ui.selectbox(
 					"A4 Tablo Şablonu",
 					["Standart Liste", "Tek A4 Sayfaya Sığdır (Kompakt)", "Haftalık Tablo Izgarası (Pzt-Cum)"],
@@ -9228,61 +10239,75 @@ def _render_tab_menu_planner(
 					pr_carb = ui.checkbox("Karbonhidrat (g) Göster", value=True, key="caf_print_carbs")
 					pr_per_dish = ui.checkbox("Yemek Bazlı Kalori Detayı", value=False, key="caf_print_per_dish")
 
-			scope_code = "weekly" if "Hafta" in pr_scope else "monthly"
+			is_all_weeks = (len(chosen_wk_idxs) == len(weeks))
+			eff_sel_weeks: list[int] | None = None if is_all_weeks else chosen_wk_idxs
+			if is_all_weeks:
+				scope_code = "monthly"
+				eff_wk_single = wk_idx
+				file_scope_slug = "aylik"
+			elif len(chosen_wk_idxs) == 1:
+				scope_code = "weekly"
+				eff_wk_single = chosen_wk_idxs[0]
+				file_scope_slug = f"hafta_{eff_wk_single + 1}"
+			elif chosen_wk_idxs:
+				scope_code = "monthly"
+				eff_wk_single = chosen_wk_idxs[0]
+				file_scope_slug = "hafta_" + "_".join(str(i + 1) for i in chosen_wk_idxs)
+			else:
+				scope_code = "monthly"
+				eff_wk_single = wk_idx
+				file_scope_slug = "secili_haftalar"
+
 			layout_code = "compact_one_page" if "Kompakt" in pr_layout_lbl else ("weekly_grid" if "Izgarası" in pr_layout_lbl else "standard")
 			signers = resolve_menu_signers_for_print(app_cfg)
 
-			a4_html = build_menu_a4_html(
-				connect_db_fn,
-				year_month=sel_ym,
-				scope=scope_code,
-				week_index=wk_idx,
-				active_slots=active_slots,
-				show_kcal=pr_kcal,
-				show_carbs=pr_carb,
-				show_allergens=pr_al,
-				include_weekends=inc_wknd,
-				layout_mode=layout_code,
-				signers=signers,
-				school_meta=app_cfg,
-				meal_page_mode=pr_page_mode,
-				page_orientation=pr_orient,
-				show_per_dish_nutrition=pr_per_dish,
-			)
+			common_a4_kwargs: dict[str, Any] = {
+				"year_month": sel_ym,
+				"scope": scope_code,
+				"week_index": eff_wk_single,
+				"active_slots": active_slots,
+				"show_kcal": pr_kcal,
+				"show_carbs": pr_carb,
+				"show_allergens": pr_al,
+				"include_weekends": inc_wknd,
+				"layout_mode": layout_code,
+				"signers": signers,
+				"school_meta": app_cfg,
+				"meal_page_mode": pr_page_mode,
+				"page_orientation": pr_orient,
+				"show_per_dish_nutrition": pr_per_dish,
+				"selected_week_indices": eff_sel_weeks,
+				"week_list_mode": pr_week_list_mode,
+			}
+
+			a4_html = build_menu_a4_html(connect_db_fn, **common_a4_kwargs)
 
 			with ui.container(border=True):
 				ui.markdown("##### 📥 Resmi Çıktılar & İndirme")
 				ui.download_button(
 					"📝 A4 Resmi Menü İndir (.docx)",
-					data=lambda: build_menu_a4_docx(
-						connect_db_fn,
-						year_month=sel_ym,
-						scope=scope_code,
-						week_index=wk_idx,
-						active_slots=active_slots,
-						show_kcal=pr_kcal,
-						show_carbs=pr_carb,
-						show_allergens=pr_al,
-						include_weekends=inc_wknd,
-						layout_mode=layout_code,
-						signers=signers,
-						school_meta=app_cfg,
-						meal_page_mode=pr_page_mode,
-						page_orientation=pr_orient,
-						show_per_dish_nutrition=pr_per_dish,
-					),
-					file_name=f"Yemekhane_Menu_{sel_ym}_{scope_code}.docx",
+					data=lambda: build_menu_a4_docx(connect_db_fn, **common_a4_kwargs),
+					file_name=f"Yemekhane_Menu_{sel_ym}_{file_scope_slug}.docx",
 					mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 					type="primary",
 					use_container_width=True,
 					key="caf_dl_menu_docx",
+				)
+				ui.download_button(
+					"📸 A4 Önizlemeyi Ekran Fotoğrafı Kaydet (.jpg)",
+					data=lambda: build_menu_a4_jpg(connect_db_fn, **common_a4_kwargs),
+					file_name=f"Yemekhane_Menu_Onizleme_{sel_ym}_{file_scope_slug}.jpg",
+					mime="image/jpeg",
+					use_container_width=True,
+					key="caf_dl_menu_jpg",
+					help="A4 menü önizlemesindeki görünümü yüksek çözünürlüklü JPG görseli olarak kaydeder (WhatsApp, okul panosu veya web sitesi paylaşımı için idealdir).",
 				)
 				dl_sub1, dl_sub2 = ui.columns(2)
 				with dl_sub1:
 					ui.download_button(
 						"🖨️ A4 HTML (.html)",
 						data=a4_html.encode("utf-8"),
-						file_name=f"Yemekhane_Menu_{sel_ym}_{scope_code}.html",
+						file_name=f"Yemekhane_Menu_{sel_ym}_{file_scope_slug}.html",
 						mime="text/html",
 						use_container_width=True,
 						key="caf_dl_menu_html",
@@ -9323,6 +10348,20 @@ def _render_tab_menu_planner(
 					ui.caption("✍️ **İmza Bloğu:** " + " · ".join(sig_preview_names))
 
 		with st_right:
+			prv_bar_l, prv_bar_r = ui.columns([1.65, 1.0], vertical_alignment="center")
+			with prv_bar_l:
+				sel_wk_cnt_lbl = "Tüm Ay" if is_all_weeks else f"{len(chosen_wk_idxs)} Hafta Seçili"
+				ui.caption(f"👁️ **Canlı A4 Menü Önizleme** · {sel_wk_cnt_lbl} · {A4_WEEK_LIST_MODES.get(pr_week_list_mode, '')}")
+			with prv_bar_r:
+				ui.download_button(
+					"📸 Önizlemeyi JPG Olarak Kaydet (.jpg)",
+					data=lambda: build_menu_a4_jpg(connect_db_fn, **common_a4_kwargs),
+					file_name=f"Yemekhane_Menu_Onizleme_{sel_ym}_{file_scope_slug}.jpg",
+					mime="image/jpeg",
+					use_container_width=True,
+					key="caf_dl_menu_jpg_top",
+					help="Sağdaki A4 menü önizleme görünümünü doğrudan JPG fotoğrafı olarak bilgisayarınıza kaydeder.",
+				)
 			ui.components.v1.html(a4_html, height=730, scrolling=True)
 
 	# =========================================================================
