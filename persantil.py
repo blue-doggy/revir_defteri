@@ -142,7 +142,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.53.0"
+_DEFAULT_APP_VERSION = "1.54.0"
 
 
 def _load_app_version() -> str:
@@ -12378,6 +12378,18 @@ def _build_person_anon_bundle(person_id: int) -> tuple[str, list[str], str]:
 				f"İDF: {dp_diab['isf']:.0f}, Hedef KŞ: {dp_diab['target_bg']:.0f} mg/dL, "
 				f"TDD: {dp_diab.get('tdd_units') or 0:.1f} Ü"
 			)
+		if meds:
+			pharm_bits: list[str] = []
+			for mx in meds[:8]:
+				m_nm = str(mx["medication_name"] or "").strip()
+				if not m_nm:
+					continue
+				t_hit = mprosp.match_tabip_drug(m_nm)
+				if t_hit:
+					rx_flag = f", {t_hit['prescription_type']} Reçete" if t_hit.get("prescription_type") not in ("", "Normal") else ""
+					pharm_bits.append(f"{m_nm} [Etken: {t_hit.get('generic_name') or '—'}, ATC: {t_hit.get('atc_code') or '—'}{rx_flag}]")
+			if pharm_bits:
+				anon_ctx += " | AKTİF İLAÇ FARMAKOLOJİSİ (TABİP): " + "; ".join(pharm_bits)
 	except Exception:
 		pass
 	return anon_ctx, sensitive, full_name
@@ -14095,6 +14107,44 @@ def _execute_gemini_chat_export(export_spec: dict[str, Any], active_pid: int | N
 				downloads.append({"token": tok_x, "file_name": fn_x, "label": "📊 Excel Tablosu İndir (.xlsx)", "kind": "xlsx"})
 			return downloads, extra_note
 
+		if action == "prospectus_export":
+			m_query = str(export_spec.get("medication_name") or title or "").strip()
+			p_rec = mprosp.match_medication_prospectus(connect_db, m_query) if m_query else None
+			if not p_rec and m_query:
+				t_rec = mprosp.match_tabip_drug(m_query)
+				if t_rec:
+					eq_s = ", ".join(e["medication_name"] for e in mprosp.get_tabip_equivalents(t_rec, limit=8))
+					p_rec = {
+						"medication_name": t_rec["medication_name"],
+						"generic_name": t_rec.get("generic_name") or "—",
+						"brand_examples": eq_s or "—",
+						"therapeutic_class": t_rec.get("category_path") or t_rec.get("therapeutic_class") or "—",
+						"dosage_form": t_rec.get("dosage_form") or "—",
+						"route_default": t_rec.get("route_default") or "—",
+						"meal_relation_default": "Hekim / KÜB talimatına göre",
+						"storage_condition_default": t_rec.get("storage_condition_default") or "—",
+						"general_purpose": f"TABİP Resmi Kayıt — Barkod: {t_rec.get('barcode') or '—'}, ATC: {t_rec.get('atc_code') or '—'}, Firma: {t_rec.get('company_name') or '—'}.",
+					}
+			if p_rec and _ensure_docx_loaded():
+				b_p = mprosp.build_prospectus_docx(p_rec, ensure_docx_fn=_ensure_docx_loaded, app_cfg=get_app_settings())
+				fn_p = f"Prospektus_{slug}_{today_slug}.docx"
+				downloads.append({"token": ui.register_download(b_p, fn_p, docx_mime), "file_name": fn_p, "label": f"📄 {p_rec.get('medication_name', 'İlaç')} Prospektüs Fişi (.docx)", "kind": "docx"})
+				return downloads, extra_note
+			return [], "\n\nℹ️ *İstenen ilaç için prospektüs kaydı bulunamadı.*"
+
+		if action == "upsert_medication_prospectus":
+			meds_list = export_spec.get("medications") if isinstance(export_spec.get("medications"), list) else []
+			saved_m = 0
+			for m_it in meds_list[:30]:
+				if isinstance(m_it, dict) and str(m_it.get("medication_name") or "").strip():
+					mprosp.upsert_prospectus_record(
+						connect_db,
+						{**m_it, "source_type": "ai", "ai_enriched": 1},
+					)
+					saved_m += 1
+			clear_all_data_caches()
+			return [], f"\n\n✅ **{saved_m} ilaç prospektüsü** İlaç Prospektüsü & Veri Bankasına kaydedildi."
+
 		if action == "cafeteria_export":
 			ym_caf = str(export_spec.get("year_month") or date.today().strftime("%Y-%m"))[:7]
 			cfg_caf = get_app_settings()
@@ -14403,6 +14453,7 @@ _MUTATING_CHAT_EXPORT_ACTIONS = {
 	"cafeteria_record_purchase",
 	"cafeteria_record_cash",
 	"cafeteria_delete_records",
+	"upsert_medication_prospectus",
 }
 
 
@@ -14624,6 +14675,13 @@ def _build_export_write_proposal(export_spec: dict[str, Any]) -> dict[str, Any]:
 			items.append(f"⚠️ Çıkarılacak yemek abonesi: {dr_nm}")
 		for tx_id in (export_spec.get("cash_tx_ids") or [])[:8]:
 			items.append(f"⚠️ Silinecek kasa hareketi ID: #{tx_id}")
+	elif act == "upsert_medication_prospectus":
+		title = "İlaç Prospektüsü & Veri Bankası Kaydı (Onay Gerekli)"
+		confirm_label = "✅ Onayla ve İlaç Prospektüsünü Kaydet"
+		meds_in = export_spec.get("medications") if isinstance(export_spec.get("medications"), list) else []
+		for m_it in meds_in[:10]:
+			if isinstance(m_it, dict) and m_it.get("medication_name"):
+				items.append(f"💊 {m_it['medication_name']} ({m_it.get('generic_name') or 'Etken madde belirtilmedi'})")
 
 	if not items:
 		items.append(f"⚙️ Uygulanacak komut: {act}")
@@ -14824,6 +14882,30 @@ def _handle_floating_gemini_chat(payload: dict[str, Any], chat_history: list[dic
 	except Exception:
 		local_pre_recs = []
 
+	person_meds_for_rag: list[str] = []
+	if context_pid:
+		try:
+			with connect_db() as _mconn:
+				person_meds_for_rag = [
+					str(r["medication_name"])
+					for r in _mconn.execute(
+						"SELECT medication_name FROM student_medications WHERE student_id=? AND status='Aktif'",
+						(int(context_pid),),
+					).fetchall()
+					if r["medication_name"]
+				]
+		except Exception:
+			person_meds_for_rag = []
+	med_rag_ctx = ""
+	try:
+		med_rag_ctx = mprosp.build_ai_medication_rag_context(
+			connect_db,
+			raw_msg,
+			extra_med_names=person_meds_for_rag,
+		)
+	except Exception:
+		med_rag_ctx = ""
+
 	effective_sensitive = None if (len(local_pre_recs) >= 2 or wants_bulk_save) else sensitive_names
 	strict_pdf_mode = str(get_app_settings().get("gemini_strict_kvkk_pdf", "0")).strip() == "1"
 	ok, reply_txt, used_m, transcribed, export_spec, write_spec = gai.chat_with_gemini_assistant(
@@ -14839,6 +14921,7 @@ def _handle_floating_gemini_chat(payload: dict[str, Any], chat_history: list[dic
 		sensitive_names=effective_sensitive,
 		available_classes=all_cls,
 		strict_kvkk_pdf=strict_pdf_mode,
+		medication_db_context=med_rag_ctx,
 	)
 	# Yerel deterministik tablo ayrıştırıcı >=2 kişi yakaladıysa ve kullanıcı kayıt istediyse:
 	# Gemini komutu unuttuysa veya satırları eksik kesti ise %100 eksiksiz yerel ayrıştırma ile tamamla!

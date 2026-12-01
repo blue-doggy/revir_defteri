@@ -5,11 +5,18 @@ Türkiye Piyasası Genel İlaç Veri Bankası ve Yapay Zekâ Destekli Sorgulama 
 """
 from __future__ import annotations
 
+import gzip
 import html
+import json
+import os
 import re
 import sqlite3
+import sys
+import urllib.request
+import zipfile
 from datetime import datetime
 from io import BytesIO
+from pathlib import Path
 from typing import Any, Callable
 
 import revir_ui as ui
@@ -91,6 +98,8 @@ _MED_STOPWORDS = {
 	"kapsul", "sase", "damla", "sprey", "spreyi", "krem", "merhem", "jel", "solusyon",
 	"cozelti", "inhaler", "nebul", "ampul", "flakon", "kalem", "oral", "rektal", "topikal",
 	"toz", "efervesan", "tb", "cr", "sr", "xr", "zok", "junior", "baby", "inf", "ve", "ile",
+	"hcl", "hidroklorur", "sodyum", "potasyum", "kalsiyum", "monohidrat", "dihidrat", "trihidrat",
+	"hidrat", "fosfat", "sulfat", "maleat", "tartarat", "sitrat", "asetat", "fumarat", "trometamol",
 }
 
 
@@ -1464,6 +1473,588 @@ BUILTIN_TR_MEDICATION_BANK: list[dict[str, str]] = [
 	),
 ]
 
+# ==============================================================================
+# TABİP AÇIK İLAÇ VERİTABANI (Tip-Atlasi-Projesi/ilaclardb — CC0-1.0) MOTORU
+# ==============================================================================
+
+TABIP_GITHUB_DB_ZIP_URL = "https://raw.githubusercontent.com/Tip-Atlasi-Projesi/ilaclardb/main/data/db/ilac.db.zip"
+TABIP_GITHUB_REPO_URL = "https://github.com/Tip-Atlasi-Projesi/ilaclardb"
+TABIP_BUNDLE_FILENAME = "tabip_ilaclardb.json.gz"
+
+_TABIP_CACHE: dict[str, Any] | None = None
+
+
+def _resolve_tabip_bundle_paths(custom_dir: Path | None = None) -> tuple[Path, Path]:
+	"""(okuma_yolu, yazma_yolu) çiftini döndürür; yazılabilir uygulama dizinindeki güncel kopyaya öncelik verir."""
+	script_dir = Path(__file__).resolve().parent
+	meipass = Path(getattr(sys, "_MEIPASS", os.environ.get("REVIR_RESOURCE_DIR") or script_dir))
+	data_env = os.environ.get("REVIR_DATA_DIR", "").strip()
+	if custom_dir is not None:
+		app_dir = Path(custom_dir).resolve()
+	elif data_env:
+		app_dir = Path(data_env).resolve()
+	elif getattr(sys, "frozen", False):
+		app_dir = Path(sys.executable).resolve().parent
+	else:
+		app_dir = script_dir
+
+	write_path = app_dir / TABIP_BUNDLE_FILENAME
+	for cand in (write_path, meipass / TABIP_BUNDLE_FILENAME, script_dir / TABIP_BUNDLE_FILENAME):
+		if cand.exists():
+			return cand, write_path
+	return write_path, write_path
+
+
+def _map_tabip_route_to_revir(route_raw: str, med_name: str = "") -> str:
+	rf = _fold_med_text(f"{route_raw} {med_name}")
+	if any(w in rf for w in ("inhalasyon", "inhaler", "nebul", "solunum", "evohaler", "diskus", "turbuhaler")):
+		return "Solunum (İnhalasyon / Hava)"
+	if any(w in rf for w in ("oftalmik", "goz damla", "goz merhem", "okuler")):
+		return "Göz Damlası"
+	if any(w in rf for w in ("otik", "kulak damla")):
+		return "Kulak Damlası"
+	if any(w in rf for w in ("nazal", "burun sprey", "burun damla")):
+		return "Burun Spreyi"
+	if any(w in rf for w in ("topikal", "dermal", "kutan", "deri uzerine", "haricen")):
+		return "Cilt / Dermal (Merhem/Krem)"
+	if any(w in rf for w in ("subkutan", "intramuskuler", "intravenoz", "parenteral", "enjeksiyon", "ampul", "flakon", "insulin")):
+		return "Enjeksiyon (Deri Altı/İnsülin)"
+	if any(w in rf for w in ("rektal", "supozituvar", "fitil", "lavman")):
+		return "Rektal"
+	if any(w in rf for w in ("oral", "agiz", "tablet", "kapsul", "surup", "suspansiyon", "sase", "pastil")):
+		return "Ağızdan (Oral)"
+	return "Diğer"
+
+
+def _map_tabip_dosage_form(med_name: str, route_raw: str = "") -> str:
+	nf = _fold_med_text(f"{med_name} {route_raw}")
+	if any(w in nf for w in ("surup", "suspansiyon")):
+		return "Şurup / Süspansiyon"
+	if any(w in nf for w in ("efervesan", "sase", "granul")):
+		return "Efervesan / Saşe"
+	if any(w in nf for w in ("inhaler", "nebul", "evohaler", "turbuhaler", "diskus", "aerosol")):
+		return "İnhaler / Nebül"
+	if any(w in nf for w in ("goz damla", "oftalmik", "kulak damla", "otik")):
+		return "Göz / Kulak Damlası"
+	if any(w in nf for w in ("burun sprey", "nazal")):
+		return "Burun Spreyi / Damla"
+	if any(w in nf for w in ("bogaz sprey", "gargara", "agiz sprey")):
+		return "Boğaz Spreyi / Gargara"
+	if any(w in nf for w in ("krem", "merhem", "jel", "pomad", "losyon")):
+		return "Krem / Merhem / Jel"
+	if any(w in nf for w in ("rektal", "fitil", "supozituvar", "lavman")):
+		return "Rektal Tüp / Fitil"
+	if any(w in nf for w in ("ampul", "flakon", "enjeksiyon", "kalem", "penfill", "flexpen", "kwikpen", "solostar")):
+		return "Enjeksiyon / Kalem / Oto-Enjektör"
+	if any(w in nf for w in ("oral damla", "damla", "solusyon", "cozelti")):
+		return "Oral Damla / Solüsyon"
+	if any(w in nf for w in ("tablet", "kapsul", "draje")):
+		return "Tablet / Kapsül"
+	return "Diğer"
+
+
+def _map_tabip_storage(rx_type: str, med_name: str = "") -> str:
+	rx_f = _fold_med_text(rx_type)
+	nf = _fold_med_text(med_name)
+	if rx_f in ("kirmizi", "yesil", "mor", "turuncu"):
+		return "Kilitli Revir Dolabı"
+	if any(w in nf for w in ("insulin", "humalog", "novorapid", "lantus", "levemir", "tresiba", "toujeo", "asi ", "flakon soguk")):
+		return "Buzdolabı (+2 / +8 °C)"
+	return "Oda Sıcaklığı (15-25 °C)"
+
+
+def clear_tabip_catalog_cache() -> None:
+	global _TABIP_CACHE
+	_TABIP_CACHE = None
+
+
+def load_tabip_catalog(custom_dir: Path | None = None) -> dict[str, Any]:
+	"""TABİP 7.987 ilaçlık çevrimdışı veri setini belleğe yükler ve O(1) arama indekslerini hazırlar."""
+	global _TABIP_CACHE
+	if _TABIP_CACHE is not None and custom_dir is None:
+		return _TABIP_CACHE
+
+	read_path, _ = _resolve_tabip_bundle_paths(custom_dir)
+	if not read_path.exists():
+		empty_res = {
+			"available": False,
+			"source": "Tip-Atlasi-Projesi/ilaclardb",
+			"version": "—",
+			"synced_at": "—",
+			"count": 0,
+			"unique_ingredients": 0,
+			"unique_atc": 0,
+			"drugs": [],
+			"by_barcode": {},
+			"by_eq_group": {},
+			"by_atc": {},
+			"categories": [],
+		}
+		if custom_dir is None:
+			_TABIP_CACHE = empty_res
+		return empty_res
+
+	with gzip.open(read_path, "rb") as gz:
+		raw_obj = json.loads(gz.read().decode("utf-8"))
+
+	raw_list = raw_obj.get("drugs") or []
+	drugs: list[dict[str, Any]] = []
+	by_barcode: dict[str, dict[str, Any]] = {}
+	by_eq_group: dict[str, list[dict[str, Any]]] = {}
+	by_atc: dict[str, list[dict[str, Any]]] = {}
+	cats_set: set[str] = set()
+	ings_set: set[str] = set()
+	atc_set: set[str] = set()
+
+	for idx, item in enumerate(raw_list):
+		nm = str(item.get("n") or "").strip()
+		if not nm:
+			continue
+		bc = str(item.get("b") or "").strip()
+		atc = str(item.get("a") or "").strip().upper()
+		ing = str(item.get("i") or "").strip()
+		rt_raw = str(item.get("r") or "").strip()
+		firm = str(item.get("f") or "").strip()
+		rx = str(item.get("rx") or "Normal").strip() or "Normal"
+		c1 = str(item.get("c1") or "").strip()
+		c2 = str(item.get("c2") or "").strip()
+		c3 = str(item.get("c3") or "").strip()
+		c4 = str(item.get("c4") or "").strip()
+		eq = str(item.get("eq") or "").strip().upper()
+		kn = str(item.get("kn") or "").strip()
+		dt_add = str(item.get("dt") or "").strip()
+
+		cat_parts = [c for c in (c1, c2, c3, c4) if c and c not in ("Yok", "0")]
+		dedup_cats: list[str] = []
+		for cp in cat_parts:
+			if not dedup_cats or _fold_med_text(dedup_cats[-1]) != _fold_med_text(cp):
+				dedup_cats.append(cp)
+
+		f_name = _fold_med_text(nm)
+		f_ing = _fold_med_text(ing)
+		rec = {
+			"tabip_idx": idx,
+			"medication_name": nm,
+			"barcode": bc,
+			"atc_code": atc,
+			"generic_name": ing,
+			"route_raw": rt_raw,
+			"route_default": _map_tabip_route_to_revir(rt_raw, nm),
+			"dosage_form": _map_tabip_dosage_form(nm, rt_raw),
+			"storage_condition_default": _map_tabip_storage(rx, nm),
+			"company_name": firm,
+			"prescription_type": rx,
+			"category_1": c1,
+			"category_2": c2,
+			"category_3": c3,
+			"category_path": " › ".join(dedup_cats),
+			"therapeutic_class": c2 or c1 or "Genel TİTCK İlacı",
+			"eq_group": eq,
+			"sgk_public_no": kn,
+			"added_on": dt_add,
+			"_fold_name": f_name,
+			"_fold_ing": f_ing,
+			"_fold_cat": _fold_med_text(" ".join(dedup_cats)),
+			"_brand_head": f_name.split()[0] if f_name else "",
+		}
+		drugs.append(rec)
+		if bc:
+			by_barcode[bc] = rec
+		if eq:
+			by_eq_group.setdefault(eq, []).append(rec)
+		if atc:
+			by_atc.setdefault(atc, []).append(rec)
+			atc_set.add(atc)
+		if c1:
+			cats_set.add(c1)
+		if f_ing:
+			ings_set.add(f_ing)
+
+	res = {
+		"available": True,
+		"source": str(raw_obj.get("source") or "Tip-Atlasi-Projesi/ilaclardb"),
+		"version": str(raw_obj.get("version") or "2.0.0"),
+		"synced_at": str(raw_obj.get("synced_at") or "—"),
+		"count": len(drugs),
+		"unique_ingredients": len(ings_set),
+		"unique_atc": len(atc_set),
+		"drugs": drugs,
+		"by_barcode": by_barcode,
+		"by_eq_group": by_eq_group,
+		"by_atc": by_atc,
+		"categories": sorted(cats_set, key=ui.tr_alpha_sort_key),
+	}
+	if custom_dir is None:
+		_TABIP_CACHE = res
+	return res
+
+
+def sync_tabip_catalog_from_github(target_dir: Path | None = None, timeout: float = 25.0) -> tuple[bool, str, int]:
+	"""Tip-Atlasi-Projesi/ilaclardb GitHub deposundan en güncel SQLite paketini indirip yerel çevrimdışı paketi yeniler."""
+	try:
+		try:
+			import truststore  # type: ignore
+			truststore.inject_into_ssl()
+		except Exception:
+			pass
+		req = urllib.request.Request(
+			TABIP_GITHUB_DB_ZIP_URL,
+			headers={"User-Agent": "RevirDefteri-TABIP-Sync/1.0"},
+		)
+		with urllib.request.urlopen(req, timeout=timeout) as resp:
+			raw_zip = resp.read()
+		with zipfile.ZipFile(BytesIO(raw_zip)) as zf:
+			db_member = next((m for m in zf.namelist() if m.lower().endswith(".db")), zf.namelist()[0])
+			raw_db = zf.read(db_member)
+
+		_, write_path = _resolve_tabip_bundle_paths(target_dir)
+		tmp_db = write_path.parent / "_tabip_sync_tmp.db"
+		write_path.parent.mkdir(parents=True, exist_ok=True)
+		tmp_db.write_bytes(raw_db)
+		try:
+			conn = sqlite3.connect(tmp_db)
+			conn.row_factory = sqlite3.Row
+			tbl_row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").fetchone()
+			if not tbl_row:
+				conn.close()
+				return False, "İndirilen TABİP veritabanında tablo bulunamadı.", 0
+			rows = conn.execute(f"SELECT * FROM [{tbl_row[0]}]").fetchall()
+			conn.close()
+		finally:
+			try:
+				tmp_db.unlink(missing_ok=True)
+			except Exception:
+				pass
+
+		def _cl(v: Any) -> str:
+			if v is None:
+				return ""
+			s = str(v).strip()
+			return "" if s in ("Yok", "0", "None", "nan") else s
+
+		records: list[dict[str, str]] = []
+		for r in rows:
+			d = dict(r)
+			nm = _cl(d.get("İlaç Bilgisi_İlaç Adı"))
+			if not nm:
+				continue
+			bc_raw = d.get("İlaç Bilgisi_Barkod")
+			bc = str(int(bc_raw)) if isinstance(bc_raw, (int, float)) and bc_raw else _cl(bc_raw)
+			records.append({
+				"n": nm,
+				"b": bc,
+				"a": _cl(d.get("İlaç Bilgisi_ATC Kodu")),
+				"i": _cl(d.get("İlaç Bilgisi_Active_Ingredient")),
+				"r": _cl(d.get("İlaç Bilgisi_Kullanım_Yolu")),
+				"f": _cl(d.get("Satıcı Bilgisi_Firma Adı")),
+				"rx": _cl(d.get("Satıcı Bilgisi_Reçete Türü")) or "Normal",
+				"c1": _cl(d.get("Kategori Bilgisi_Category_1")),
+				"c2": _cl(d.get("Kategori Bilgisi_Category_2")),
+				"c3": _cl(d.get("Kategori Bilgisi_Category_3")),
+				"c4": _cl(d.get("Kategori Bilgisi_Category_4")),
+				"eq": _cl(d.get("SGK_Bilgisi_Eşdeğer İlaç Grubu")),
+				"kn": _cl(d.get("SGK_Bilgisi_Kamu No")),
+				"dt": _cl(d.get("İlaç_Ekleniş_Tarihi")),
+			})
+
+		payload = {
+			"source": "Tip-Atlasi-Projesi/ilaclardb (TABİP İlaç Veritabanı)",
+			"license": "CC0-1.0",
+			"version": "2.0.0",
+			"synced_at": datetime.now().strftime("%Y-%m-%d"),
+			"count": len(records),
+			"drugs": records,
+		}
+		raw_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+		with gzip.open(write_path, "wb", compresslevel=9) as gz:
+			gz.write(raw_json)
+		clear_tabip_catalog_cache()
+		load_tabip_catalog(target_dir)
+		return True, f"TABİP İlaç Veritabanı GitHub üzerinden güncellendi ({len(records):,} resmi ilaç).", len(records)
+	except Exception as exc:
+		return False, f"GitHub TABİP güncelleme hatası (çevrimdışı yerel paket kullanılmaya devam ediyor): {exc}", 0
+
+
+def get_tabip_equivalents(tabip_rec: dict[str, Any] | None, *, limit: int = 14) -> list[dict[str, Any]]:
+	"""Seçili TABİP ilacının SGK Eşdeğer Grubu veya aynı ATC+Yol grubundaki resmi muadil ilaçlarını döndürür."""
+	if not isinstance(tabip_rec, dict):
+		return []
+	cat = load_tabip_catalog()
+	if not cat.get("available"):
+		return []
+	cur_bc = str(tabip_rec.get("barcode") or "")
+	cur_nm = str(tabip_rec.get("_fold_name") or _fold_med_text(tabip_rec.get("medication_name")))
+	eq_grp = str(tabip_rec.get("eq_group") or "").strip().upper()
+	atc = str(tabip_rec.get("atc_code") or "").strip().upper()
+	rt = str(tabip_rec.get("route_default") or "")
+
+	pool: list[dict[str, Any]] = []
+	if eq_grp and eq_grp in cat["by_eq_group"]:
+		pool.extend(cat["by_eq_group"][eq_grp])
+	if len(pool) < 4 and atc and atc in cat["by_atc"]:
+		for cand in cat["by_atc"][atc]:
+			if not rt or cand.get("route_default") == rt:
+				pool.append(cand)
+
+	out: list[dict[str, Any]] = []
+	seen: set[str] = {cur_nm}
+	for item in pool:
+		if cur_bc and item.get("barcode") == cur_bc:
+			continue
+		fn = str(item.get("_fold_name") or "")
+		if not fn or fn in seen:
+			continue
+		seen.add(fn)
+		out.append(item)
+		if len(out) >= limit:
+			break
+	return out
+
+
+def match_tabip_drug(query: str) -> dict[str, Any] | None:
+	"""Barkod (869...), ATC kodu, piyasa adı veya etken madde ile TABİP 7.987 ilaç kataloğunda en yakın resmi kaydı bulur."""
+	raw = str(query or "").strip()
+	if not raw:
+		return None
+	cat = load_tabip_catalog()
+	if not cat.get("available"):
+		return None
+
+	digits_only = re.sub(r"\D+", "", raw)
+	if 8 <= len(digits_only) <= 14 and digits_only in cat["by_barcode"]:
+		return cat["by_barcode"][digits_only]
+
+	upper_clean = raw.strip().upper()
+	if re.match(r"^[A-Z]\d{2}[A-Z]{2}\d{2}$", upper_clean) and upper_clean in cat["by_atc"]:
+		return cat["by_atc"][upper_clean][0]
+
+	q_fold = _fold_med_text(raw)
+	if not q_fold:
+		return None
+	q_tokens = _extract_core_med_tokens(raw)
+	q_first = q_fold.split()[0] if q_fold else ""
+
+	best_score = 0
+	best_rec: dict[str, Any] | None = None
+	for rec in cat["drugs"]:
+		fn = rec["_fold_name"]
+		fi = rec["_fold_ing"]
+		score = 0
+		if q_fold == fn:
+			score = 120
+		elif fn.startswith(q_fold + " ") or fn.startswith(q_fold):
+			score = 105
+		elif q_first and len(q_first) >= 4 and rec["_brand_head"] == q_first:
+			score = 92
+			if q_tokens:
+				score += min(12, len(q_tokens & set(fn.split())) * 6)
+		elif q_fold == fi and len(fi) >= 4:
+			score = 88
+		elif len(q_fold) >= 4 and q_fold in fn:
+			score = 78
+		elif len(q_fold) >= 4 and q_fold in fi:
+			score = 72
+		elif q_tokens:
+			fn_toks = set(fn.split()) | set(fi.split())
+			ov = q_tokens & fn_toks
+			if ov:
+				score = 45 + min(30, len(ov) * 16)
+		if score > best_score:
+			best_score = score
+			best_rec = rec
+			if best_score >= 120:
+				break
+	return best_rec if best_score >= 60 else None
+
+
+def search_tabip_catalog(
+	*,
+	search_text: str = "",
+	category_1: str = "",
+	rx_type: str = "",
+	limit: int = 200,
+) -> tuple[list[dict[str, Any]], int]:
+	"""TABİP resmi ilaç kataloğunda barkod, ilaç adı, etken madde, ATC kodu, sistem kategorisi ve reçete türüne göre hızlı arama yapar."""
+	cat = load_tabip_catalog()
+	if not cat.get("available"):
+		return [], 0
+
+	drugs = cat["drugs"]
+	if category_1 and category_1 != "Tümü":
+		drugs = [d for d in drugs if d.get("category_1") == category_1]
+	if rx_type and rx_type != "Tümü":
+		if rx_type == "Renkli Reçeteler (Kırmızı/Yeşil/Mor/Turuncu)":
+			drugs = [d for d in drugs if d.get("prescription_type") != "Normal"]
+		else:
+			drugs = [d for d in drugs if d.get("prescription_type") == rx_type]
+
+	raw_q = str(search_text or "").strip()
+	if not raw_q:
+		return drugs[:limit], len(drugs)
+
+	digits_q = re.sub(r"\D+", "", raw_q)
+	is_barcode_q = len(digits_q) >= 6 and digits_q == raw_q.replace(" ", "")
+	upper_q = raw_q.upper().strip()
+	q_fold = _fold_med_text(raw_q)
+	q_tokens = _extract_core_med_tokens(raw_q)
+
+	scored: list[tuple[int, dict[str, Any]]] = []
+	for d in drugs:
+		sc = 0
+		if is_barcode_q and digits_q in str(d.get("barcode") or ""):
+			sc = 130 if d.get("barcode") == digits_q else 95
+		elif upper_q and len(upper_q) >= 3 and upper_q in str(d.get("atc_code") or ""):
+			sc = 115 if d.get("atc_code") == upper_q else 85
+		elif q_fold:
+			fn = d["_fold_name"]
+			fi = d["_fold_ing"]
+			fc = d["_fold_cat"]
+			if fn == q_fold:
+				sc = 120
+			elif fn.startswith(q_fold):
+				sc = 100
+			elif fi == q_fold:
+				sc = 94
+			elif q_fold in fn:
+				sc = 82
+			elif q_fold in fi:
+				sc = 76
+			elif q_fold in fc:
+				sc = 58
+			elif q_tokens:
+				hay_toks = set(fn.split()) | set(fi.split())
+				if q_tokens.issubset(hay_toks):
+					sc = 65
+				elif q_tokens & hay_toks:
+					sc = 42
+		if sc > 0:
+			scored.append((sc, d))
+
+	scored.sort(key=lambda pair: (-pair[0], ui.tr_alpha_sort_key(pair[1]["medication_name"])))
+	total_hits = len(scored)
+	return [p[1] for p in scored[:limit]], total_hits
+
+
+def format_tabip_grounding_for_ai(query_or_rec: str | dict[str, Any] | None) -> str:
+	"""Gemini AI prospektüs ve klinik sorgularına enjekte edilmek üzere resmi TABİP/TİTCK ve SGK muadil verisini özetler."""
+	rec = query_or_rec if isinstance(query_or_rec, dict) else match_tabip_drug(str(query_or_rec or ""))
+	if not rec:
+		return ""
+	eqs = get_tabip_equivalents(rec, limit=8)
+	eq_names = ", ".join(e["medication_name"] for e in eqs) if eqs else "Aynı eşdeğer grupta başka kayıt bulunamadı"
+	rx_warn = (
+		f"{rec.get('prescription_type')} Reçete (Kontrollü / Kilitli Revir Dolabı Gerektirir!)"
+		if rec.get("prescription_type") not in ("", "Normal")
+		else "Normal Reçete"
+	)
+	return (
+		"[RESMÎ TABİP / TİTCK İLAÇ VERİTABANI KAYDI — KESİN REFERANS ALINACAK]:\n"
+		f"- Resmi Ürün Adı: {rec.get('medication_name')}\n"
+		f"- Barkod: {rec.get('barcode') or '—'} | ATC Kodu: {rec.get('atc_code') or '—'} | SGK Kamu No: {rec.get('sgk_public_no') or '—'}\n"
+		f"- Etken Madde (Active Ingredient): {rec.get('generic_name') or '—'}\n"
+		f"- Uygulama Yolu: {rec.get('route_raw') or rec.get('route_default')} -> Revir Standardı: {rec.get('route_default')}\n"
+		f"- Reçete Türü: {rx_warn} | Ruhsat Sahibi: {rec.get('company_name') or '—'}\n"
+		f"- 5 Kademeli ATC Sınıflandırması: {rec.get('category_path') or rec.get('therapeutic_class')}\n"
+		f"- SGK Eşdeğer / Muadil İlaçlar ({rec.get('eq_group') or 'ATC'}): {eq_names}"
+	)
+
+
+def build_ai_medication_rag_context(
+	connect_db_fn: Callable[[], Any] | None,
+	user_text: str,
+	*,
+	extra_med_names: list[str] | None = None,
+	max_matches: int = 6,
+) -> str:
+	"""Yüzen Gemini Asistan ve klinik AI panelleri için mesajda veya aktif öğrencide geçen ilaçları
+	hem yerel Klinik Prospektüs Bankasından hem 7.987 ilaçlık TABİP Veritabanından bularak RAG bağlamı üretir.
+	"""
+	raw_msg = str(user_text or "").strip()
+	extra_list = [str(x).strip() for x in (extra_med_names or []) if str(x).strip()]
+	if not raw_msg and not extra_list:
+		return ""
+
+	lines: list[str] = []
+	seen_keys: set[str] = set()
+
+	# 1. Mesajdaki barkodları (8-14 rakam) ve ATC kodlarını yakala
+	cat = load_tabip_catalog()
+	candidates_to_lookup: list[str] = list(extra_list[:4])
+	for bc_m in re.findall(r"\b86[89]\d{10}\b", raw_msg):
+		candidates_to_lookup.insert(0, bc_m)
+	for atc_m in re.findall(r"\b[A-HJ-NPR-V]\d{2}[A-Z]{2}\d{2}\b", raw_msg.upper()):
+		candidates_to_lookup.insert(0, atc_m)
+
+	# 2. Mesajda ilaç/reçete/prospektüs/barkod/etken madde sorusu veya bilinen ilaç kelimesi var mı?
+	msg_fold = _fold_med_text(raw_msg)
+	med_intent_words = (
+		"ilac", "prospektus", "etken", "barkod", "atc", "muadil", "esdeger", "doz", "yan etki",
+		"kontrendik", "etkilesim", "recete", "kirmizi recete", "yesil recete", "surup", "tablet",
+		"antibiyotik", "agri kesici", "ates dusurucu", "inhaler", "damla", "krem", "sprey", "mg",
+	)
+	has_med_intent = any(w in msg_fold for w in med_intent_words)
+
+	# Mesajdaki olası ilaç kelimelerini TABİP marka başlıklarıyla hızlıca kesiştir
+	if cat.get("available") and msg_fold:
+		msg_words = [w for w in msg_fold.split() if len(w) >= 4 and w not in _MED_STOPWORDS]
+		if msg_words:
+			brand_heads = {d["_brand_head"] for d in cat["drugs"] if len(d["_brand_head"]) >= 4}
+			for mw in msg_words:
+				if mw in brand_heads:
+					candidates_to_lookup.append(mw)
+					has_med_intent = True
+
+	if has_med_intent and raw_msg and len(candidates_to_lookup) < 2:
+		candidates_to_lookup.append(raw_msg[:90])
+
+	if not candidates_to_lookup and not has_med_intent:
+		return ""
+
+	# Özel kategori sorguları (örn. 'kırmızı reçeteli ilaçlar')
+	if cat.get("available"):
+		for rx_kw, rx_val in (("kirmizi recete", "Kırmızı"), ("yesil recete", "Yeşil"), ("mor recete", "Mor"), ("turuncu recete", "Turuncu")):
+			if rx_kw in msg_fold:
+				rx_hits, rx_tot = search_tabip_catalog(rx_type=rx_val, limit=8)
+				if rx_hits:
+					sample_s = "; ".join(f"{h['medication_name']} ({h['generic_name']})" for h in rx_hits[:8])
+					lines.append(f"- TABİP {rx_val} Reçeteli İlaçlar (Toplam {rx_tot} kayıt, örnekler): {sample_s}")
+
+	for q_cand in candidates_to_lookup:
+		if len(lines) >= max_matches:
+			break
+		p_rec = match_medication_prospectus(connect_db_fn, q_cand) if connect_db_fn is not None else None
+		t_rec = match_tabip_drug(q_cand)
+		if not p_rec and not t_rec:
+			continue
+		dedup_k = _fold_med_text((p_rec or {}).get("medication_name") or (t_rec or {}).get("medication_name"))
+		if not dedup_k or dedup_k in seen_keys:
+			continue
+		seen_keys.add(dedup_k)
+
+		parts_one: list[str] = []
+		if t_rec:
+			eqs = get_tabip_equivalents(t_rec, limit=5)
+			eq_s = ", ".join(e["medication_name"] for e in eqs) if eqs else "—"
+			parts_one.append(
+				f"[TABİP Resmi Kayıt] {t_rec['medication_name']} | Barkod: {t_rec.get('barcode') or '—'} | "
+				f"Etken: {t_rec.get('generic_name') or '—'} | ATC: {t_rec.get('atc_code') or '—'} ({t_rec.get('category_path') or ''}) | "
+				f"Yol: {t_rec.get('route_default')} | Reçete: {t_rec.get('prescription_type')} | SGK Muadilleri: {eq_s}"
+			)
+		if p_rec:
+			parts_one.append(
+				f"[Revir Klinik Prospektüsü] {p_rec['medication_name']} | Aç/Tok: {p_rec.get('meal_relation_default')} | "
+				f"Maks Doz: {str(p_rec.get('max_daily_dose') or '')[:140]} | "
+				f"Kontrendikasyon/Etkileşim: {str(p_rec.get('contraindicated_drugs') or '')[:160]}"
+			)
+		lines.append(" • " + " || ".join(parts_one))
+
+	if not lines:
+		return ""
+	return (
+		f"[İLAÇ PROSPEKTÜSÜ & TABİP RESMÎ TİTCK/SGK VERİTABANI ERİŞİMİ ({cat.get('count', 0):,} İlaç)]:\n"
+		+ "\n".join(lines)
+	)
+
 
 def ensure_prospectus_tables(connection: sqlite3.Connection) -> None:
 	"""İlaç prospektüsü veri bankası tablosunu oluşturur ve eksik yerleşik piyasa ilaçlarını tohumlar."""
@@ -1621,9 +2212,17 @@ def list_prospectus_records(
 	elif source_filter == "AI Destekli / Zenginleştirilmiş":
 		items = [x for x in items if int(x.get("ai_enriched") or 0) == 1 or "ai" in str(x.get("source_type") or "")]
 
-	q_fold = _fold_med_text(search_text)
+	raw_s = str(search_text or "").strip()
+	digits_s = re.sub(r"\D+", "", raw_s)
+	eff_search = raw_s
+	if (8 <= len(digits_s) <= 14 and digits_s == raw_s.replace(" ", "")) or re.match(r"^[A-Z]\d{2}[A-Z]{2}\d{2}$", raw_s.upper()):
+		t_resolved = match_tabip_drug(raw_s)
+		if t_resolved:
+			eff_search = str(t_resolved["medication_name"]).strip()
+
+	q_fold = _fold_med_text(eff_search)
 	if q_fold:
-		q_tokens = _extract_core_med_tokens(search_text)
+		q_tokens = _extract_core_med_tokens(eff_search)
 		filtered: list[tuple[int, dict[str, Any]]] = []
 		for it in items:
 			hay = " ".join(
@@ -1668,7 +2267,17 @@ def get_prospectus_stats(connect_db_fn: Callable[[], Any]) -> dict[str, int]:
 		builtin = conn.execute("SELECT COUNT(*) FROM medication_prospectus WHERE source_type='builtin'").fetchone()[0]
 		custom = conn.execute("SELECT COUNT(*) FROM medication_prospectus WHERE source_type != 'builtin'").fetchone()[0]
 		ai_cnt = conn.execute("SELECT COUNT(*) FROM medication_prospectus WHERE ai_enriched=1 OR source_type LIKE '%ai%'").fetchone()[0]
-	return {"total": int(tot), "builtin": int(builtin), "custom": int(custom), "ai_enriched": int(ai_cnt)}
+	tabip_cat = load_tabip_catalog()
+	return {
+		"total": int(tot),
+		"builtin": int(builtin),
+		"custom": int(custom),
+		"ai_enriched": int(ai_cnt),
+		"tabip_total": int(tabip_cat.get("count") or 0),
+		"tabip_ingredients": int(tabip_cat.get("unique_ingredients") or 0),
+		"tabip_atc": int(tabip_cat.get("unique_atc") or 0),
+		"tabip_synced_at": str(tabip_cat.get("synced_at") or "—"),
+	}
 
 
 def match_medication_prospectus(
@@ -1928,101 +2537,184 @@ def build_prospectus_docx(
 	return buf.getvalue()
 
 
+def _rx_badge_html(rx_type: str) -> str:
+	rx = str(rx_type or "Normal").strip()
+	palette = {
+		"Kırmızı": ("#fef2f2", "#b91c1c", "#fca5a5", "🔴 Kırmızı Reçete"),
+		"Yeşil": ("#f0fdf4", "#15803d", "#86efac", "🟢 Yeşil Reçete"),
+		"Mor": ("#faf5ff", "#6d28d9", "#d8b4fe", "🟣 Mor Reçete"),
+		"Turuncu": ("#fff7ed", "#c2410c", "#fdba74", "🟠 Turuncu Reçete"),
+	}
+	if rx in palette:
+		bg, fg, bd, lbl = palette[rx]
+		return (
+			f"<span style='background:{bg};color:{fg};border:1px solid {bd};padding:2px 8px;"
+			f"border-radius:999px;font-size:11px;font-weight:700;'>{lbl}</span>"
+		)
+	return (
+		"<span style='background:rgba(148,163,184,0.12);color:var(--text-muted);border:1px solid var(--line);"
+		"padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;'>Beyaz / Normal Reçete</span>"
+	)
+
+
+def render_tabip_official_drug_card(tabip_rec: dict[str, Any]) -> None:
+	"""TABİP 7.987 resmi ilaç kaydını sade, minimalist monograf ve SGK muadil listesiyle çizer."""
+	nm = html.escape(str(tabip_rec.get("medication_name") or "İlaç"))
+	ing = html.escape(str(tabip_rec.get("generic_name") or "Belirtilmedi"))
+	atc = html.escape(str(tabip_rec.get("atc_code") or "—"))
+	bc = html.escape(str(tabip_rec.get("barcode") or "—"))
+	firm = html.escape(str(tabip_rec.get("company_name") or "—"))
+	cat_path = html.escape(str(tabip_rec.get("category_path") or tabip_rec.get("therapeutic_class") or "—"))
+	route = html.escape(str(tabip_rec.get("route_default") or "—"))
+	form = html.escape(str(tabip_rec.get("dosage_form") or "—"))
+	stor = html.escape(str(tabip_rec.get("storage_condition_default") or "—"))
+	rx_html = _rx_badge_html(str(tabip_rec.get("prescription_type") or "Normal"))
+
+	ui.markdown(
+		f"""<div style="background:var(--card-bg);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:10px;">
+			<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+				<div>
+					<div style="font-size:1.08rem;font-weight:800;color:var(--text-heading);letter-spacing:-0.01em;">💊 {nm}</div>
+					<div style="font-size:0.85rem;color:var(--text-muted);margin-top:3px;">
+						<b>Etken Madde:</b> {ing} &nbsp;·&nbsp; <b>Form:</b> {form}
+					</div>
+				</div>
+				<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+					{rx_html}
+					<span style="background:rgba(13,148,136,0.10);color:var(--teal);border:1px solid rgba(13,148,136,0.28);padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;">🏛️ TABİP Resmi Kayıt</span>
+				</div>
+			</div>
+			<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;font-size:0.79rem;">
+				<span style="background:var(--sidebar-bg);border:1px solid var(--line);border-radius:6px;padding:3px 9px;">🏷️ <b>Barkod:</b> {bc}</span>
+				<span style="background:var(--sidebar-bg);border:1px solid var(--line);border-radius:6px;padding:3px 9px;">🧬 <b>ATC:</b> {atc}</span>
+				<span style="background:var(--sidebar-bg);border:1px solid var(--line);border-radius:6px;padding:3px 9px;">💉 <b>Yol:</b> {route}</span>
+				<span style="background:var(--sidebar-bg);border:1px solid var(--line);border-radius:6px;padding:3px 9px;">❄️ <b>Önerilen Saklama:</b> {stor}</span>
+			</div>
+			<div style="margin-top:10px;padding-top:9px;border-top:1px solid var(--line);font-size:0.82rem;color:var(--text-main);line-height:1.5;">
+				<div><b>📂 Farmakolojik Grup (ATC):</b> {cat_path}</div>
+				<div style="color:var(--text-muted);margin-top:2px;"><b>🏢 Ruhsat Sahibi Firma:</b> {firm}</div>
+			</div>
+		</div>""",
+		unsafe_allow_html=True,
+	)
+
+	eqs = get_tabip_equivalents(tabip_rec, limit=12)
+	if eqs:
+		eq_chips = "".join(
+			f"<span style='display:inline-block;background:var(--sidebar-bg);border:1px solid var(--line);"
+			f"border-radius:6px;padding:3px 8px;font-size:0.78rem;margin:2px 4px 2px 0;'>"
+			f"{html.escape(e['medication_name'])} <span style='color:var(--text-muted);'>({html.escape(e.get('barcode') or '')})</span></span>"
+			for e in eqs
+		)
+		eq_hdr = f"SGK Eşdeğer Grubu ({html.escape(tabip_rec['eq_group'])})" if tabip_rec.get("eq_group") else f"Aynı ATC Grubu ({atc})"
+		ui.markdown(
+			f"""<div style="background:var(--card-bg);border:1px solid var(--line);border-radius:10px;padding:10px 13px;margin-bottom:10px;">
+				<div style="font-size:0.82rem;font-weight:700;color:var(--text-heading);margin-bottom:5px;">🔄 Resmî Muadil / Eşdeğer İlaçlar — {eq_hdr}</div>
+				<div>{eq_chips}</div>
+			</div>""",
+			unsafe_allow_html=True,
+		)
+
+
 def render_prospectus_preview_cards(record: dict[str, Any]) -> None:
-	"""İlacın 5 zorunlu prospektüs ön gösterim bölümünü renk kodlu klinik kartlar halinde çizer."""
-	med_title = html.escape(str(record.get("medication_name") or "İlaç Prospektüsü"))
-	gen = html.escape(str(record.get("generic_name") or "Belirtilmedi"))
+	"""İlacın 5 zorunlu klinik prospektüs bölümünü minimalist, yüksek okunabilirlikli monograf düzeninde çizer."""
+	med_title_raw = str(record.get("medication_name") or "İlaç Prospektüsü")
+	med_title = html.escape(med_title_raw)
+	gen_raw = str(record.get("generic_name") or "")
+	tabip_hit = match_tabip_drug(med_title_raw) or (match_tabip_drug(gen_raw) if gen_raw else None)
+
+	gen = html.escape(gen_raw or (tabip_hit.get("generic_name") if tabip_hit else "") or "Belirtilmedi")
 	brands = html.escape(str(record.get("brand_examples") or "—"))
-	t_class = html.escape(str(record.get("therapeutic_class") or "Genel"))
+	t_class = html.escape(str(record.get("therapeutic_class") or (tabip_hit.get("therapeutic_class") if tabip_hit else "") or "Genel"))
 	form = html.escape(str(record.get("dosage_form") or "—"))
 	route = html.escape(str(record.get("route_default") or "—"))
 	meal = html.escape(str(record.get("meal_relation_default") or "—"))
 	storage = html.escape(str(record.get("storage_condition_default") or "—"))
 
 	src = str(record.get("source_type") or "builtin")
-	ai_tag = ""
 	if int(record.get("ai_enriched") or 0) == 1 or "ai" in src:
-		ai_tag = "<span style='background:#ede9fe;color:#5b21b6;border:1px solid #c4b5fd;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;'>✨ AI Destekli</span>"
+		src_tag = "<span style='background:#f5f3ff;color:#5b21b6;border:1px solid #ddd6fe;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;'>✨ AI Klinik Özet</span>"
 	elif src != "builtin":
-		ai_tag = "<span style='background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;'>📝 Özel Kayıt</span>"
+		src_tag = "<span style='background:#f0f9ff;color:#0369a1;border:1px solid #bae6fd;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;'>📝 Kurum Kaydı</span>"
 	else:
-		ai_tag = "<span style='background:#ccfbf1;color:#0f766e;border:1px solid #99f6e4;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;'>🏛️ Türkiye Piyasa Bankası</span>"
+		src_tag = "<span style='background:rgba(13,148,136,0.10);color:var(--teal);border:1px solid rgba(13,148,136,0.28);padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;'>📖 Klinik Rehber</span>"
+
+	rx_pill = _rx_badge_html(tabip_hit["prescription_type"]) if tabip_hit and tabip_hit.get("prescription_type") not in ("", "Normal") else ""
+	atc_chip = (
+		f"<span style='background:var(--sidebar-bg);border:1px solid var(--line);border-radius:6px;padding:3px 8px;'>🧬 <b>ATC:</b> {html.escape(tabip_hit['atc_code'])}</span>"
+		if tabip_hit and tabip_hit.get("atc_code")
+		else ""
+	)
 
 	ui.markdown(
-		f"""<div style="background:linear-gradient(135deg,rgba(13,148,136,0.10),rgba(2,132,199,0.06));
-		border:1.5px solid rgba(13,148,136,0.32);border-radius:12px;padding:12px 14px;margin-bottom:10px;">
+		f"""<div style="background:var(--card-bg);border:1px solid var(--line);border-radius:12px;padding:13px 15px;margin-bottom:10px;">
 			<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
 				<div>
-					<div style="font-size:1.15rem;font-weight:800;color:var(--text-heading);">💊 {med_title}</div>
-					<div style="font-size:0.86rem;color:var(--text-muted);margin-top:2px;">
-						<b>Etken Madde:</b> {gen} &nbsp;|&nbsp; <b>Grup:</b> {t_class} &nbsp;|&nbsp; <b>Form:</b> {form}
+					<div style="font-size:1.1rem;font-weight:800;color:var(--text-heading);letter-spacing:-0.01em;">💊 {med_title}</div>
+					<div style="font-size:0.84rem;color:var(--text-muted);margin-top:2px;">
+						<b>Etken Madde:</b> {gen} &nbsp;·&nbsp; <b>Grup:</b> {t_class} &nbsp;·&nbsp; <b>Form:</b> {form}
 					</div>
 				</div>
-				<div>{ai_tag}</div>
+				<div style="display:flex;gap:5px;flex-wrap:wrap;">{rx_pill}{src_tag}</div>
 			</div>
-			<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;font-size:0.8rem;">
-				<span style="background:var(--card-bg,#ffffff);border:1px solid #cbd5e1;border-radius:6px;padding:3px 8px;">💉 <b>Yol:</b> {route}</span>
-				<span style="background:var(--card-bg,#ffffff);border:1px solid #cbd5e1;border-radius:6px;padding:3px 8px;">🍽️ <b>Aç/Tok:</b> {meal}</span>
-				<span style="background:var(--card-bg,#ffffff);border:1px solid #cbd5e1;border-radius:6px;padding:3px 8px;">❄️ <b>Saklama:</b> {storage}</span>
+			<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:9px;font-size:0.79rem;">
+				<span style="background:var(--sidebar-bg);border:1px solid var(--line);border-radius:6px;padding:3px 8px;">💉 <b>Yol:</b> {route}</span>
+				<span style="background:var(--sidebar-bg);border:1px solid var(--line);border-radius:6px;padding:3px 8px;">🍽️ <b>Aç/Tok:</b> {meal}</span>
+				<span style="background:var(--sidebar-bg);border:1px solid var(--line);border-radius:6px;padding:3px 8px;">❄️ <b>Saklama:</b> {storage}</span>
+				{atc_chip}
 			</div>
-			<div style="font-size:0.8rem;color:var(--text-muted);margin-top:6px;">
-				<b>🏷️ Eşdeğer / Piyasa İsimleri:</b> {brands}
+			<div style="font-size:0.79rem;color:var(--text-muted);margin-top:7px;">
+				<b>🏷️ Piyasa / Eşdeğer İsimleri:</b> {brands}
 			</div>
 		</div>""",
 		unsafe_allow_html=True,
 	)
 
-	card_specs = [
-		(
-			"🎯 Genel Kullanım Amacı (Ne İşe Yarar?)",
-			record.get("general_purpose"),
-			"#0d9488",
-			"rgba(13,148,136,0.07)",
-		),
-		(
-			"🍽️ Kullanım Şekli, Aç/Tok Durumu & Uygulama Yolu",
-			record.get("administration_and_meal"),
-			"#0284c7",
-			"rgba(2,132,199,0.07)",
-		),
-		(
-			"⚖️ Günlük Alınabilecek Maksimum Doz",
-			record.get("max_daily_dose"),
-			"#7c3aed",
-			"rgba(124,58,237,0.07)",
-		),
-		(
-			"⚠️ Olası Yan Etkiler & Acil Uyarı Bulguları",
-			record.get("side_effects"),
-			"#d97706",
-			"rgba(217,119,6,0.08)",
-		),
-		(
-			"🚫 Beraber Kullanılmaması Gereken İlaçlar & Kontrendikasyonlar",
-			record.get("contraindicated_drugs"),
-			"#dc2626",
-			"rgba(220,38,38,0.08)",
-		),
-	]
+	def _sec_txt(key: str) -> str:
+		return html.escape(str(record.get(key) or "Henüz doldurulmamış. 'Düzenle' veya 'AI ile Güncelle' ile tamamlayabilirsiniz."))
 
-	for c_title, c_body, accent, bg in card_specs:
-		body_clean = html.escape(str(c_body or "Bu bölüm henüz doldurulmamış. 'Düzenle' veya 'AI ile Doldur' üzerinden tamamlayabilirsiniz."))
-		ui.markdown(
-			f"""<div style="background:{bg};border-left:4px solid {accent};border-radius:8px;padding:9px 12px;margin-bottom:8px;">
-				<div style="font-size:0.9rem;font-weight:800;color:{accent};margin-bottom:3px;">{html.escape(c_title)}</div>
-				<div style="font-size:0.88rem;line-height:1.45;color:var(--text-body,#1e293b);">{body_clean}</div>
-			</div>""",
-			unsafe_allow_html=True,
-		)
+	ui.markdown(
+		f"""<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:8px;margin-bottom:8px;">
+			<div style="background:var(--card-bg);border:1px solid var(--line);border-top:3px solid #0d9488;border-radius:10px;padding:10px 12px;">
+				<div style="font-size:0.83rem;font-weight:800;color:#0d9488;margin-bottom:4px;">🎯 Genel Kullanım Amacı</div>
+				<div style="font-size:0.85rem;line-height:1.48;color:var(--text-main);">{_sec_txt('general_purpose')}</div>
+			</div>
+			<div style="background:var(--card-bg);border:1px solid var(--line);border-top:3px solid #0284c7;border-radius:10px;padding:10px 12px;">
+				<div style="font-size:0.83rem;font-weight:800;color:#0284c7;margin-bottom:4px;">🍽️ Kullanım Şekli, Aç/Tok Durumu &amp; Uygulama Yolu</div>
+				<div style="font-size:0.85rem;line-height:1.48;color:var(--text-main);">{_sec_txt('administration_and_meal')}</div>
+			</div>
+			<div style="background:var(--card-bg);border:1px solid var(--line);border-top:3px solid #4f46e5;border-radius:10px;padding:10px 12px;">
+				<div style="font-size:0.83rem;font-weight:800;color:#4f46e5;margin-bottom:4px;">⚖️ Günlük Alınabilecek Maksimum Doz</div>
+				<div style="font-size:0.85rem;line-height:1.48;color:var(--text-main);">{_sec_txt('max_daily_dose')}</div>
+			</div>
+			<div style="background:var(--card-bg);border:1px solid var(--line);border-top:3px solid #d97706;border-radius:10px;padding:10px 12px;">
+				<div style="font-size:0.83rem;font-weight:800;color:#d97706;margin-bottom:4px;">⚠️ Olası Yan Etkiler &amp; Acil Bulgular</div>
+				<div style="font-size:0.85rem;line-height:1.48;color:var(--text-main);">{_sec_txt('side_effects')}</div>
+			</div>
+		</div>
+		<div style="background:rgba(220,38,38,0.05);border:1px solid rgba(220,38,38,0.26);border-left:4px solid #dc2626;border-radius:10px;padding:10px 13px;margin-bottom:8px;">
+			<div style="font-size:0.84rem;font-weight:800;color:#dc2626;margin-bottom:3px;">🚫 Beraber Kullanılmaması Gereken İlaçlar &amp; Kontrendikasyonlar</div>
+			<div style="font-size:0.85rem;line-height:1.48;color:var(--text-main);">{_sec_txt('contraindicated_drugs')}</div>
+		</div>""",
+		unsafe_allow_html=True,
+	)
 
 	ped_n = str(record.get("pediatric_notes") or "").strip()
 	full_n = str(record.get("full_prospectus_notes") or "").strip()
-	if ped_n or full_n:
-		with ui.expander("👶 Okul Reviri / Pediatrik Bakım & Tam Prospektüs Notları", expanded=False):
+	eqs_t = get_tabip_equivalents(tabip_hit, limit=10) if tabip_hit else []
+	if ped_n or full_n or eqs_t:
+		with ui.expander("👶 Pediatrik Revir Notu & TABİP Resmi Eşdeğer (Muadil) Kayıtları", expanded=False):
 			if ped_n:
 				ui.markdown(f"**👶 Okul Çağı & Hemşirelik Notu:** {ped_n}")
 			if full_n:
 				ui.markdown(f"**📋 Ek Prospektüs Özeti:** {full_n}")
+			if tabip_hit:
+				ui.caption(
+					f"🏛️ **TABİP Eşleşmesi:** `{tabip_hit['medication_name']}` · Barkod: `{tabip_hit.get('barcode') or '—'}` · "
+					f"ATC: `{tabip_hit.get('atc_code') or '—'}` ({tabip_hit.get('category_path') or ''})"
+				)
+			if eqs_t:
+				ui.caption("🔄 **SGK Eşdeğer / Muadil Ürünler:** " + " · ".join(e["medication_name"] for e in eqs_t))
 
 	ui.caption(PROSPECTUS_DISCLAIMER)
 
@@ -2176,11 +2868,13 @@ def open_prospectus_editor_dialog(
 					if fk in _def_sel_map and not init_sels.get(fk) and v_now == _def_sel_map[fk]:
 						v_now = ""
 					cur_fields[fk] = v_now
-				with ui.spinner("Gemini AI yalnızca eksik prospektüs bölümlerini yorumlayıp tamamlıyor..."):
+				tabip_ctx_m = format_tabip_grounding_for_ai(med_name) or format_tabip_grounding_for_ai(generic_name)
+				with ui.spinner("Gemini AI resmi TABİP ilaç verisi eşliğinde eksik bölümleri tamamlıyor..."):
 					ok, parsed, used_m = gai.lookup_medication_prospectus_with_ai(
 						api_key=api_key,
 						model=model,
 						medication_name=med_name,
+						extra_context=tabip_ctx_m,
 						existing_fields=cur_fields,
 						fill_mode="missing_only",
 					)
@@ -2201,12 +2895,14 @@ def open_prospectus_editor_dialog(
 				ui.session_state[f"{k}ai_err"] = "Gemini AI kapalı veya API anahtarı kayıtlı değil (Ayarlar > Yapay Zekâ & KVKK)."
 				ui.rerun(scope="fragment")
 			else:
-				with ui.spinner("Gemini AI tüm prospektüs bölümlerini hazırlıyor..."):
+				tabip_ctx_all = format_tabip_grounding_for_ai(med_name) or format_tabip_grounding_for_ai(generic_name)
+				extra_combined = "\n".join(x for x in (f"Etken Madde Notu: {generic_name}" if generic_name.strip() else "", tabip_ctx_all) if x)
+				with ui.spinner("Gemini AI resmi TABİP ilaç verisiyle tüm prospektüsü hazırlıyor..."):
 					ok, parsed, used_m = gai.lookup_medication_prospectus_with_ai(
 						api_key=api_key,
 						model=model,
 						medication_name=med_name,
-						extra_context=f"Etken Madde Notu: {generic_name}" if generic_name.strip() else "",
+						extra_context=extra_combined,
 						fill_mode="all",
 					)
 				if ok:
@@ -2461,11 +3157,15 @@ def open_medication_prospectus_dialog(
 				ui.close_dialog()
 				ui.rerun(scope="fragment")
 	else:
-		ui.warning(
-			f"🔍 **'{clean_query}'** için yerel ilaç veri bankasında doğrudan eşleşen bir prospektüs kaydı henüz bulunamadı.\n\n"
-			"Aşağıdan tek tıkla **Gemini AI** ile bu ilacın 5 bölümlü prospektüsünü sorgulayıp veri bankasına kaydedebilir "
-			"veya kendi prospektüsünüzü manuel olarak ekleyebilirsiniz."
-		)
+		tabip_match = match_tabip_drug(clean_query)
+		if tabip_match:
+			render_tabip_official_drug_card(tabip_match)
+			ui.caption("ℹ️ Bu ilaç **TABİP Resmi Türkiye İlaç Kataloğunda** bulundu. Tek tıkla 5 bölümlü klinik revir prospektüsünü AI ile oluşturup kaydedebilirsiniz.")
+		else:
+			ui.warning(
+				f"🔍 **'{clean_query}'** için yerel klinik prospektüs özeti henüz bulunamadı. "
+				"Aşağıdan tek tıkla **Gemini AI** ile 5 bölümlü prospektüsünü sorgulayıp kaydedebilir veya manuel ekleyebilirsiniz."
+			)
 		draft_key = f"prosp_modal_draft_{_make_norm_key(clean_query)}"
 		draft = ui.session_state.get(draft_key)
 		if isinstance(draft, dict) and draft.get("medication_name"):
@@ -2501,11 +3201,13 @@ def open_medication_prospectus_dialog(
 						ui.session_state["prosp_modal_err"] = "Gemini AI kapalı veya API anahtarı tanımlanmamış (Ayarlar > Yapay Zekâ & KVKK)."
 						ui.rerun(scope="fragment")
 					else:
-						with ui.spinner(f"Gemini AI '{clean_query}' ilacının prospektüsünü analiz ediyor..."):
+						tabip_ctx = format_tabip_grounding_for_ai(tabip_match or clean_query)
+						with ui.spinner(f"Gemini AI '{clean_query}' ilacının prospektüsünü resmi TABİP verisiyle hazırlıyor..."):
 							ok, parsed, used_m = gai.lookup_medication_prospectus_with_ai(
 								api_key=api_key,
 								model=model,
 								medication_name=clean_query,
+								extra_context=tabip_ctx,
 								fill_mode="all",
 							)
 						if ok:
@@ -2525,10 +3227,23 @@ def open_medication_prospectus_dialog(
 						ui.rerun(scope="fragment")
 			with m2:
 				if ui.button("📝 Manuel Prospektüs Olarak Ekle", type="secondary", key="btn_modal_manual_add_new", use_container_width=True):
+					prefill_t = None
+					if tabip_match:
+						eq_b = ", ".join(e["medication_name"] for e in get_tabip_equivalents(tabip_match, limit=6))
+						prefill_t = {
+							"medication_name": tabip_match["medication_name"],
+							"generic_name": tabip_match.get("generic_name") or "",
+							"brand_examples": eq_b,
+							"therapeutic_class": tabip_match.get("therapeutic_class") or "",
+							"dosage_form": tabip_match.get("dosage_form") or "Diğer",
+							"route_default": tabip_match.get("route_default") or "Ağızdan (Oral)",
+							"storage_condition_default": tabip_match.get("storage_condition_default") or "Oda Sıcaklığı (15-25 °C)",
+						}
 					open_prospectus_editor_dialog(
 						connect_db_fn=connect_db_fn,
 						gemini_cfg_fn=gemini_cfg_fn,
 						initial_med_name=clean_query,
+						prefill_ai_data=prefill_t,
 					)
 			with m3:
 				if ui.button("✖ Kapat", key="btn_close_missing_prosp", use_container_width=True):
@@ -2601,18 +3316,47 @@ def render_med_dialog_prospectus_helper(
 					ui.session_state[f"{k_prefix}notes"] = tip
 				ui.rerun(scope="fragment")
 	else:
-		u_c1, u_c2 = ui.columns([2.5, 1.5])
-		with u_c1:
-			ui.caption(f"ℹ️ '{clean_name}' henüz yerel prospektüs bankasında yok.")
-		with u_c2:
-			if ui.button("✨ AI ile Prospektüs Sorgula / Ekle", key=f"{k_prefix}btn_missing_prosp_open", use_container_width=True):
-				open_medication_prospectus_dialog(
-					clean_name,
-					connect_db_fn=connect_db_fn,
-					gemini_cfg_fn=gemini_cfg_fn,
-					ensure_docx_fn=ensure_docx_fn,
-					app_cfg_fn=app_cfg_fn,
+		tabip_hit_h = match_tabip_drug(clean_name)
+		if tabip_hit_h:
+			hp_c1, hp_c2, hp_c3 = ui.columns([2.3, 1.3, 1.4])
+			with hp_c1:
+				rx_t = tabip_hit_h.get("prescription_type") or "Normal"
+				rx_note = f" · ⚠️ {rx_t} Reçete" if rx_t != "Normal" else ""
+				ui.markdown(
+					f"<div style='background:rgba(13,148,136,0.08);border:1px solid rgba(13,148,136,0.28);border-radius:8px;padding:6px 10px;font-size:0.83rem;'>"
+					f"🏛️ <b>TABİP Eşleşti:</b> {html.escape(tabip_hit_h['medication_name'])} "
+					f"<span style='color:var(--text-muted);'>({html.escape(tabip_hit_h.get('generic_name') or '—')}{html.escape(rx_note)})</span></div>",
+					unsafe_allow_html=True,
 				)
+			with hp_c2:
+				if ui.button("📖 Kartı & AI Özeti Aç", key=f"{k_prefix}btn_missing_prosp_open", use_container_width=True):
+					open_medication_prospectus_dialog(
+						clean_name,
+						connect_db_fn=connect_db_fn,
+						gemini_cfg_fn=gemini_cfg_fn,
+						ensure_docx_fn=ensure_docx_fn,
+						app_cfg_fn=app_cfg_fn,
+					)
+			with hp_c3:
+				if ui.button("⬇️ Yol & Saklama Aktar", key=f"{k_prefix}btn_fill_from_tabip", use_container_width=True):
+					if tabip_hit_h.get("route_default") in ROUTE_OPTIONS:
+						ui.session_state[f"{k_prefix}route"] = tabip_hit_h["route_default"]
+					if tabip_hit_h.get("storage_condition_default") in STORAGE_OPTIONS:
+						ui.session_state[f"{k_prefix}storage"] = tabip_hit_h["storage_condition_default"]
+					ui.rerun(scope="fragment")
+		else:
+			u_c1, u_c2 = ui.columns([2.5, 1.5])
+			with u_c1:
+				ui.caption(f"ℹ️ '{clean_name}' henüz yerel prospektüs bankasında yok.")
+			with u_c2:
+				if ui.button("✨ AI ile Prospektüs Sorgula / Ekle", key=f"{k_prefix}btn_missing_prosp_open", use_container_width=True):
+					open_medication_prospectus_dialog(
+						clean_name,
+						connect_db_fn=connect_db_fn,
+						gemini_cfg_fn=gemini_cfg_fn,
+						ensure_docx_fn=ensure_docx_fn,
+						app_cfg_fn=app_cfg_fn,
+					)
 
 
 def render_prospectus_tab(
@@ -2622,94 +3366,162 @@ def render_prospectus_tab(
 	ensure_docx_fn: Callable[[], bool] | None = None,
 	app_cfg_fn: Callable[[], dict[str, Any]] | None = None,
 ) -> None:
-	"""İlaç Takip Sistemi içinde Yapay Zekâ Destekli İlaç Prospektüsü & Piyasa Veri Bankası sekmesini çizer."""
+	"""Minimalist, hızlı ve birleşik (Klinik Prospektüs + 7.987 TABİP Resmi Türkiye İlaç Kataloğu) referans ekranı."""
+	import pandas as pd
+
 	stats = get_prospectus_stats(connect_db_fn)
+	tabip_cat = load_tabip_catalog()
+	ai_on, api_key, model = gemini_cfg_fn()
 
 	if ui.session_state.get("med_prospectus_toast"):
 		ui.success(ui.session_state.pop("med_prospectus_toast"))
 	if ui.session_state.get("med_prospectus_err"):
 		ui.error(ui.session_state.pop("med_prospectus_err"))
 
-	hdr_l, hdr_r1, hdr_r2 = ui.columns([2.8, 1.3, 1.1])
+	# --- 1. Minimalist Üst Başlık & Tek Satır Aksiyon Çubuğu ---
+	hdr_l, hdr_r1, hdr_r2 = ui.columns([3.0, 1.15, 1.15], vertical_alignment="center")
 	with hdr_l:
 		ui.markdown("#### 📖 İlaç Prospektüsü Sorgulama & Piyasa Veri Bankası")
 		ui.caption(
-			f"Toplam **{stats['total']}** ilaç kayıtlı ({stats['builtin']} piyasa veri bankası, "
-			f"{stats['custom']} kuruma özel, {stats['ai_enriched']} AI destekli). "
-			"Olmayan ilaçları AI ile anlık sorgulayıp veri bankasına kaydedebilirsiniz."
+			f"**{stats['total']}** Klinik Prospektüs &nbsp;·&nbsp; "
+			f"**{stats['tabip_total']:,}** TABİP Resmi İlaç &nbsp;·&nbsp; "
+			f"**{stats['tabip_ingredients']:,}** Etken Madde &nbsp;·&nbsp; Barkod & SGK Muadil Destekli"
 		)
 	with hdr_r1:
-		if ui.button("➕ Yeni İlaç & Prospektüs Ekle", type="primary", use_container_width=True, key="btn_prosp_add_new"):
+		if ui.button("➕ Yeni Prospektüs", type="primary", use_container_width=True, key="btn_prosp_add_new"):
 			q_prefill = str(ui.session_state.get("med_prosp_search") or "").strip()
+			prefill_hit = match_tabip_drug(q_prefill) if q_prefill else None
+			prefill_dict = None
+			if prefill_hit:
+				eq_b = ", ".join(e["medication_name"] for e in get_tabip_equivalents(prefill_hit, limit=6))
+				prefill_dict = {
+					"medication_name": prefill_hit["medication_name"],
+					"generic_name": prefill_hit.get("generic_name") or "",
+					"brand_examples": eq_b,
+					"therapeutic_class": prefill_hit.get("therapeutic_class") or "",
+					"dosage_form": prefill_hit.get("dosage_form") or "Diğer",
+					"route_default": prefill_hit.get("route_default") or "Ağızdan (Oral)",
+					"storage_condition_default": prefill_hit.get("storage_condition_default") or "Oda Sıcaklığı (15-25 °C)",
+				}
 			open_prospectus_editor_dialog(
 				connect_db_fn=connect_db_fn,
 				gemini_cfg_fn=gemini_cfg_fn,
 				initial_med_name=q_prefill,
+				prefill_ai_data=prefill_dict,
 			)
 	with hdr_r2:
-		if ui.button("🔄 Piyasa Bankasını Tamamla", type="secondary", use_container_width=True, key="btn_prosp_reseed"):
-			with _resolve_conn(connect_db_fn) as conn:
-				added = seed_default_prospectus_if_needed(conn, force_missing=True)
-			if added > 0:
-				ui.success(f"Türkiye piyasa veri bankasından {added} eksik ilaç kaydı yüklendi.")
-			else:
-				ui.info("Yerleşik Türkiye piyasa ilaç veri bankasındaki tüm kayıtlar güncel.")
-			ui.rerun()
+		with ui.popover("🔄 Veri Bankası Araçları", use_container_width=True):
+			ui.caption(f"🏛️ **TABİP Kaynağı:** `Tip-Atlasi-Projesi/ilaclardb` (CC0-1.0) · Son Eşitleme: **{stats['tabip_synced_at']}**")
+			if ui.button("🌐 GitHub'dan TABİP İlaç Veritabanını Güncelle", type="primary", use_container_width=True, key="btn_tabip_github_sync"):
+				with ui.spinner("GitHub Tip-Atlasi-Projesi/ilaclardb üzerinden güncel ilaç veritabanı indiriliyor..."):
+					ok_sy, msg_sy, _cnt_sy = sync_tabip_catalog_from_github()
+				if ok_sy:
+					ui.session_state["med_prospectus_toast"] = f"✅ {msg_sy}"
+				else:
+					ui.session_state["med_prospectus_err"] = msg_sy
+				ui.rerun()
+			if ui.button("🔄 Yerleşik 60 Klinik Rehberi Tamamla", type="secondary", use_container_width=True, key="btn_prosp_reseed"):
+				with _resolve_conn(connect_db_fn) as conn:
+					added = seed_default_prospectus_if_needed(conn, force_missing=True)
+				ui.session_state["med_prospectus_toast"] = (
+					f"✅ {added} eksik yerleşik klinik prospektüs yüklendi."
+					if added > 0
+					else "ℹ️ Yerleşik klinik prospektüs kayıtlarının tamamı güncel."
+				)
+				ui.rerun()
 
-	all_for_cats = list_prospectus_records(connect_db_fn)
-	cat_list = sorted({str(x.get("therapeutic_class") or "").strip() for x in all_for_cats if str(x.get("therapeutic_class") or "").strip()})
-
-	sf1, sf2, sf3 = ui.columns([2.2, 1.3, 1.3])
+	# --- 2. Sade Tek Satır Arama & Akıllı Kapsam Çubuğu ---
+	sf1, sf2, sf3 = ui.columns([2.35, 1.25, 1.25], vertical_alignment="bottom")
 	with sf1:
 		search_q = ui.text_input(
-			"🔎 İlaç Adı, Etken Madde veya Kullanım Alanı Ara",
-			placeholder="Örn: Calpol, Augmentin, İbuprofen, Epinefrin, Prospan...",
+			"🔎 İlaç Adı, Etken Madde, 869 Barkod veya ATC Kodu Ara",
+			placeholder="Örn: Calpol, Augmentin, Concerta, 8680131752362, İbuprofen, J01CR02...",
 			key="med_prosp_search",
 		)
-	with sf2:
-		sel_cat = ui.selectbox("Terapötik Grup", ["Tümü"] + cat_list, index=0, key="med_prosp_cat")
-	with sf3:
-		sel_src = ui.selectbox(
-			"Kaynak Filtresi",
-			["Tümü", "Yerleşik Piyasa Veri Bankası", "Kuruma Özel / Eklenen", "AI Destekli / Zenginleştirilmiş"],
-			index=0,
-			key="med_prosp_src",
-		)
-
-	ai_on, api_key, model = gemini_cfg_fn()
-
-	# Arama metni için anlık Yapay Zekâ Prospektüs Sorgulama Şeridi
 	clean_q = str(search_q or "").strip()
-	if clean_q:
-		ai_q_c1, ai_q_c2 = ui.columns([2.4, 1.4], vertical_alignment="center")
-		with ai_q_c1:
-			ui.caption(f"✨ **'{clean_q}'** için yapay zekâdan güncel prospektüs ön gösterimi almak isterseniz sağdaki sorgu butonunu kullanabilirsiniz:")
-		with ai_q_c2:
-			if ui.button(f"✨ '{clean_q[:24]}' AI Prospektüsü Sorgula", type="primary", use_container_width=True, key="btn_prosp_ai_search"):
-				if not ai_on or not api_key:
-					ui.session_state["med_prospectus_err"] = "Gemini AI kapalı veya API anahtarı tanımlanmamış (Ayarlar > Yapay Zekâ & KVKK)."
-					ui.rerun()
-				else:
-					with ui.spinner(f"Gemini AI '{clean_q}' için 5 bölümlü klinik prospektüsü hazırlıyor..."):
-						ok, parsed, used_m = gai.lookup_medication_prospectus_with_ai(
-							api_key=api_key,
-							model=model,
-							medication_name=clean_q,
-							fill_mode="all",
-						)
-					if ok:
-						ui.session_state["med_prosp_ai_preview"] = {"query": clean_q, "model": used_m, "data": parsed}
-					else:
-						ui.session_state["med_prospectus_err"] = str(parsed.get("error") or "AI sorgulaması başarısız oldu.")
-					ui.rerun()
 
+	with sf2:
+		scope_opts = [
+			"🔀 Birleşik Arama (Prospektüs + TABİP)",
+			f"📖 Klinik Prospektüsler ({stats['total']})",
+			f"🏛️ Resmi TABİP Kataloğu ({stats['tabip_total']:,})",
+		]
+		sel_scope = ui.selectbox("Veri Kaynağı", scope_opts, index=0, key="med_prosp_scope_mode")
+
+	is_tabip_only = sel_scope.startswith("🏛️")
+	is_prosp_only = sel_scope.startswith("📖")
+
+	with sf3:
+		if is_tabip_only:
+			rx_filter = ui.selectbox(
+				"Reçete Türü",
+				["Tümü", "Normal", "Renkli Reçeteler (Kırmızı/Yeşil/Mor/Turuncu)", "Kırmızı", "Yeşil", "Mor", "Turuncu"],
+				index=0,
+				key="med_prosp_rx_flt",
+			)
+			sel_cat = "Tümü"
+		else:
+			all_for_cats = list_prospectus_records(connect_db_fn)
+			cat_list = sorted(
+				{str(x.get("therapeutic_class") or "").strip() for x in all_for_cats if str(x.get("therapeutic_class") or "").strip()},
+				key=ui.tr_alpha_sort_key,
+			)
+			sel_cat = ui.selectbox("Terapötik Grup", ["Tümü"] + cat_list, index=0, key="med_prosp_cat")
+			rx_filter = "Tümü"
+
+	# --- 3. Birleşik Sonuç Listesini Hazırla ---
+	unified_entries: list[dict[str, Any]] = []
+	seen_fold_names: set[str] = set()
+
+	if not is_tabip_only:
+		prosp_items = list_prospectus_records(
+			connect_db_fn,
+			search_text=clean_q,
+			therapeutic_class=sel_cat,
+		)
+		for p_it in prosp_items:
+			is_ai_p = int(p_it.get("ai_enriched") or 0) == 1 or "ai" in str(p_it.get("source_type") or "")
+			badge_s = "✨ AI Prospektüs" if is_ai_p else ("📝 Özel" if p_it.get("source_type") != "builtin" else "📖 Prospektüs")
+			unified_entries.append({
+				"kind": "prospectus",
+				"entry_key": f"p:{p_it['id']}",
+				"title": str(p_it["medication_name"]),
+				"ingredient": str(p_it.get("generic_name") or "—"),
+				"badge": badge_s,
+				"record": p_it,
+			})
+			seen_fold_names.add(_fold_med_text(p_it["medication_name"]))
+
+	tabip_total_matched = 0
+	if is_tabip_only or (not is_prosp_only and (clean_q or not unified_entries)):
+		lim_t = 220 if is_tabip_only else 140
+		tabip_hits, tabip_total_matched = search_tabip_catalog(
+			search_text=clean_q,
+			rx_type=rx_filter,
+			limit=lim_t,
+		)
+		for t_it in tabip_hits:
+			if not is_tabip_only and t_it["_fold_name"] in seen_fold_names:
+				continue
+			rx_t = t_it.get("prescription_type") or "Normal"
+			b_lbl = f"🔴 {rx_t}" if rx_t == "Kırmızı" else (f"🟢 {rx_t}" if rx_t == "Yeşil" else (f"⚠️ {rx_t}" if rx_t != "Normal" else "🏛️ TABİP"))
+			unified_entries.append({
+				"kind": "tabip",
+				"entry_key": f"t:{t_it['tabip_idx']}",
+				"title": str(t_it["medication_name"]),
+				"ingredient": str(t_it.get("generic_name") or "—"),
+				"badge": b_lbl,
+				"record": t_it,
+			})
+
+	# Eğer hiçbir yerel/TABİP eşleşmesi yoksa veya kullanıcı doğrudan arama terimini AI ile sorgulamak isterse
 	ai_preview = ui.session_state.get("med_prosp_ai_preview")
 	if isinstance(ai_preview, dict) and isinstance(ai_preview.get("data"), dict):
 		with ui.container(border=True):
 			ai_d = ai_preview["data"]
-			ui.markdown(f"##### 🤖 Gemini AI Prospektüs Sorgu Sonucu (`{ai_preview.get('model', 'gemini')}`)")
+			ui.markdown(f"##### 🤖 Gemini AI Prospektüs Önizlemesi (`{ai_preview.get('model', 'gemini')}`)")
 			render_prospectus_preview_cards({**ai_d, "source_type": "ai", "ai_enriched": 1})
-			ap1, ap2, ap3 = ui.columns([1.8, 1.4, 1.0])
+			ap1, ap2, ap3 = ui.columns([1.6, 1.4, 1.0])
 			with ap1:
 				if ui.button("💾 Veri Bankasına Kaydet", type="primary", key="btn_prosp_save_ai_preview", use_container_width=True):
 					new_id = upsert_prospectus_record(
@@ -2718,7 +3530,8 @@ def render_prospectus_tab(
 					)
 					ui.session_state.pop("med_prosp_ai_preview", None)
 					ui.session_state["med_prospectus_selected_id"] = new_id
-					ui.session_state["med_prospectus_toast"] = f"✅ '{ai_d.get('medication_name', clean_q)}' kalıcı olarak ilaç veri bankasına kaydedildi."
+					ui.session_state["med_prosp_selected_entry_key"] = f"p:{new_id}"
+					ui.session_state["med_prospectus_toast"] = f"✅ '{ai_d.get('medication_name', clean_q)}' veri bankasına kaydedildi."
 					ui.rerun()
 			with ap2:
 				if ui.button("✏️ Düzenleyerek Kaydet", key="btn_prosp_edit_ai_preview", use_container_width=True):
@@ -2729,47 +3542,109 @@ def render_prospectus_tab(
 						prefill_ai_data={**ai_d, "ai_enriched": 1},
 					)
 			with ap3:
-				if ui.button("✖ Önizlemeyi Kapat", key="btn_prosp_close_ai_preview", use_container_width=True):
+				if ui.button("✖ Kapat", key="btn_prosp_close_ai_preview", use_container_width=True):
 					ui.session_state.pop("med_prosp_ai_preview", None)
 					ui.rerun()
 
-	filtered_items = list_prospectus_records(
-		connect_db_fn,
-		search_text=clean_q,
-		therapeutic_class=sel_cat,
-		source_filter=sel_src,
-	)
-
-	if not filtered_items:
-		ui.info("Yerel veri bankasında bu aramayla eşleşen ilaç bulunamadı. Yukarıdaki **'AI Prospektüsü Sorgula'** veya **'➕ Yeni İlaç & Prospektüs Ekle'** butonunu kullanabilirsiniz.")
+	if not unified_entries:
+		ui.info(f"🔎 **'{clean_q}'** için kayıtlı prospektüs veya TABİP ilacı bulunamadı.")
+		if clean_q and ui.button(f"✨ '{clean_q[:30]}' İçin Gemini AI Prospektüsü Oluştur", type="primary", key="btn_prosp_ai_search"):
+			if not ai_on or not api_key:
+				ui.session_state["med_prospectus_err"] = "Gemini AI kapalı veya API anahtarı tanımlanmamış (Ayarlar > Yapay Zekâ & KVKK)."
+				ui.rerun()
+			else:
+				tabip_ctx_q = format_tabip_grounding_for_ai(clean_q)
+				with ui.spinner(f"Gemini AI '{clean_q}' için klinik prospektüsü hazırlıyor..."):
+					ok, parsed, used_m = gai.lookup_medication_prospectus_with_ai(
+						api_key=api_key,
+						model=model,
+						medication_name=clean_q,
+						extra_context=tabip_ctx_q,
+						fill_mode="all",
+					)
+				if ok:
+					ui.session_state["med_prosp_ai_preview"] = {"query": clean_q, "model": used_m, "data": parsed}
+				else:
+					ui.session_state["med_prospectus_err"] = str(parsed.get("error") or "AI sorgulaması başarısız oldu.")
+				ui.rerun()
 		return
 
-	sel_id = ui.session_state.get("med_prospectus_selected_id")
-	selected_item = next((x for x in filtered_items if int(x["id"]) == int(sel_id or -1)), filtered_items[0])
-	ui.session_state["med_prospectus_selected_id"] = int(selected_item["id"])
+	# Seçili öğeyi senkronla
+	legacy_pid = ui.session_state.get("med_prospectus_selected_id")
+	cur_entry_k = str(ui.session_state.get("med_prosp_selected_entry_key") or "")
+	if not cur_entry_k and legacy_pid:
+		cur_entry_k = f"p:{int(legacy_pid)}"
 
-	col_list, col_detail = ui.columns([1.3, 2.2])
+	selected_entry = next((e for e in unified_entries if e["entry_key"] == cur_entry_k), unified_entries[0])
+	ui.session_state["med_prosp_selected_entry_key"] = selected_entry["entry_key"]
+	if selected_entry["kind"] == "prospectus":
+		ui.session_state["med_prospectus_selected_id"] = int(selected_entry["record"]["id"])
+
+	# --- 4. Minimalist Sol Liste (Scannable Tablo) + Sağ Klinik Monograf Görünümü ---
+	col_list, col_detail = ui.columns([1.22, 2.28], vertical_alignment="top")
+
 	with col_list:
-		ui.markdown(f"**📋 Kayıtlı İlaçlar ({len(filtered_items)})**")
-		max_show = min(len(filtered_items), 80)
-		for idx, it in enumerate(filtered_items[:max_show]):
-			is_sel = int(it["id"]) == int(selected_item["id"])
-			src_icon = "✨" if (int(it.get("ai_enriched") or 0) == 1 or "ai" in str(it.get("source_type") or "")) else ("📝" if it.get("source_type") != "builtin" else "💊")
-			btn_type = "primary" if is_sel else "secondary"
-			lbl = f"{src_icon} {it['medication_name']}"
-			if it.get("generic_name"):
-				lbl += f" · {it['generic_name'][:28]}"
-			if ui.button(lbl, type=btn_type, key=f"btn_prosp_pick_{it['id']}_{idx}", use_container_width=True):
-				ui.session_state["med_prospectus_selected_id"] = int(it["id"])
-				ui.rerun()
-		if len(filtered_items) > max_show:
-			ui.caption(f"İlk {max_show} ilaç gösteriliyor; aramayı daraltarak daha hızlı bulabilirsiniz.")
+		extra_cnt_lbl = f" (Toplam {tabip_total_matched:,} eşleşme)" if tabip_total_matched > len(unified_entries) else ""
+		ui.caption(f"📋 **İlaç Listesi:** {len(unified_entries)} kayıt{extra_cnt_lbl} · İncelemek için satıra tıklayın")
+		df_list = pd.DataFrame([
+			{
+				"İlaç Adı": e["title"],
+				"Etken Madde": e["ingredient"][:34],
+				"Kaynak": e["badge"],
+			}
+			for e in unified_entries
+		])
+		# Tablo Türkçe A-Z sıralaması ile aynı sırayı eşleştirmek için indeks haritası
+		sorted_order = sorted(range(len(unified_entries)), key=lambda i: ui.tr_alpha_sort_key(unified_entries[i]["title"]))
+		df_sorted = df_list.iloc[sorted_order].reset_index(drop=True)
+		sel_state = ui.dataframe(
+			df_sorted,
+			hide_index=True,
+			use_container_width=True,
+			height=510,
+			on_select="rerun",
+			selection_mode="single-row",
+			key="med_prosp_master_df",
+		)
+		sel_rows = ((sel_state or {}).get("selection") or {}).get("rows") or []
+		if sel_rows:
+			picked_vis_r = int(sel_rows[0])
+			if 0 <= picked_vis_r < len(sorted_order):
+				picked_ent = unified_entries[sorted_order[picked_vis_r]]
+				if picked_ent["entry_key"] != selected_entry["entry_key"]:
+					ui.session_state["med_prosp_selected_entry_key"] = picked_ent["entry_key"]
+					if picked_ent["kind"] == "prospectus":
+						ui.session_state["med_prospectus_selected_id"] = int(picked_ent["record"]["id"])
+					ui.clear_dataframe_selection("med_prosp_master_df")
+					ui.rerun()
+
+		if clean_q:
+			if ui.button(f"✨ '{clean_q[:22]}' AI ile Yeniden Sorgula", type="secondary", use_container_width=True, key="btn_prosp_ai_search"):
+				if not ai_on or not api_key:
+					ui.session_state["med_prospectus_err"] = "Gemini AI kapalı veya API anahtarı tanımlanmamış."
+					ui.rerun()
+				else:
+					tabip_ctx_s = format_tabip_grounding_for_ai(clean_q)
+					with ui.spinner(f"Gemini AI '{clean_q}' için klinik prospektüsü hazırlıyor..."):
+						ok, parsed, used_m = gai.lookup_medication_prospectus_with_ai(
+							api_key=api_key,
+							model=model,
+							medication_name=clean_q,
+							extra_context=tabip_ctx_s,
+							fill_mode="all",
+						)
+					if ok:
+						ui.session_state["med_prosp_ai_preview"] = {"query": clean_q, "model": used_m, "data": parsed}
+					else:
+						ui.session_state["med_prospectus_err"] = str(parsed.get("error") or "AI sorgulaması başarısız oldu.")
+					ui.rerun()
 
 	with col_detail:
-		with ui.container(border=True):
+		if selected_entry["kind"] == "prospectus":
+			selected_item = selected_entry["record"]
 			render_prospectus_preview_cards(selected_item)
 
-			da1, da2, da3, da4 = ui.columns([1.1, 1.5, 1.3, 1.0])
+			da1, da2, da3, da4 = ui.columns([1.1, 1.45, 1.25, 0.95])
 			with da1:
 				if ui.button("✏️ Düzenle", key=f"btn_tab_prosp_edit_{selected_item['id']}", use_container_width=True):
 					open_prospectus_editor_dialog(
@@ -2783,11 +3658,13 @@ def render_prospectus_tab(
 						ui.session_state["med_prospectus_err"] = "Gemini AI kapalı veya API anahtarı kayıtlı değil."
 						ui.rerun()
 					else:
-						with ui.spinner("Gemini AI seçili ilacın prospektüsünü yeniden yorumluyor..."):
+						tabip_ctx_u = format_tabip_grounding_for_ai(str(selected_item.get("medication_name") or ""))
+						with ui.spinner("Gemini AI seçili ilacın prospektüsünü resmi TABİP verisiyle güncelliyor..."):
 							ok, parsed, used_m = gai.lookup_medication_prospectus_with_ai(
 								api_key=api_key,
 								model=model,
 								medication_name=str(selected_item.get("medication_name") or ""),
+								extra_context=tabip_ctx_u,
 								existing_fields=selected_item,
 								fill_mode="all",
 							)
@@ -2821,5 +3698,72 @@ def render_prospectus_tab(
 					del_name = selected_item.get("medication_name")
 					delete_prospectus_record(connect_db_fn, int(selected_item["id"]))
 					ui.session_state.pop("med_prospectus_selected_id", None)
+					ui.session_state.pop("med_prosp_selected_entry_key", None)
 					ui.session_state["med_prospectus_toast"] = f"🗑️ '{del_name}' veri bankasından silindi."
 					ui.rerun()
+		else:
+			t_item = selected_entry["record"]
+			render_tabip_official_drug_card(t_item)
+			ui.caption(
+				"💡 **Klinik Özet Oluştur:** Bu resmi TABİP kaydının 5 bölümlü okul reviri klinik prospektüsünü "
+				"(ne işe yarar, aç/tok kullanımı, maksimum doz, yan etkiler, kontrendikasyonlar) tek tıkla AI ile hazırlayıp kalıcı kaydedebilirsiniz."
+			)
+			ta1, ta2 = ui.columns([1.85, 1.35])
+			with ta1:
+				if ui.button(
+					"✨ TABİP Verisiyle AI Klinik Prospektüs Oluştur & Kaydet",
+					type="primary",
+					use_container_width=True,
+					key=f"btn_tabip_to_ai_prosp_{t_item['tabip_idx']}",
+				):
+					if not ai_on or not api_key:
+						ui.session_state["med_prospectus_err"] = "Gemini AI kapalı veya API anahtarı tanımlanmamış (Ayarlar > Yapay Zekâ & KVKK)."
+						ui.rerun()
+					else:
+						tabip_ctx_gen = format_tabip_grounding_for_ai(t_item)
+						with ui.spinner(f"Gemini AI '{t_item['medication_name']}' için TABİP doğrulamalı klinik prospektüs oluşturuyor..."):
+							ok_g, parsed_g, used_mg = gai.lookup_medication_prospectus_with_ai(
+								api_key=api_key,
+								model=model,
+								medication_name=t_item["medication_name"],
+								extra_context=tabip_ctx_gen,
+								fill_mode="all",
+							)
+						if ok_g:
+							eq_b = ", ".join(e["medication_name"] for e in get_tabip_equivalents(t_item, limit=6))
+							if eq_b and not str(parsed_g.get("brand_examples") or "").strip():
+								parsed_g["brand_examples"] = eq_b
+							new_pid = upsert_prospectus_record(
+								connect_db_fn,
+								{**parsed_g, "source_type": "ai", "ai_enriched": 1},
+							)
+							ui.session_state["med_prospectus_selected_id"] = new_pid
+							ui.session_state["med_prosp_selected_entry_key"] = f"p:{new_pid}"
+							ui.session_state["med_prospectus_toast"] = (
+								f"✨ '{t_item['medication_name']}' klinik prospektüsü ({used_mg}) oluşturuldu ve veri bankasına kaydedildi."
+							)
+						else:
+							ui.session_state["med_prospectus_err"] = str(parsed_g.get("error") or "AI yanıt vermedi.")
+						ui.rerun()
+			with ta2:
+				if ui.button(
+					"📝 Manuel Prospektüs Hazırla",
+					type="secondary",
+					use_container_width=True,
+					key=f"btn_tabip_to_manual_{t_item['tabip_idx']}",
+				):
+					eq_b = ", ".join(e["medication_name"] for e in get_tabip_equivalents(t_item, limit=6))
+					open_prospectus_editor_dialog(
+						connect_db_fn=connect_db_fn,
+						gemini_cfg_fn=gemini_cfg_fn,
+						initial_med_name=t_item["medication_name"],
+						prefill_ai_data={
+							"medication_name": t_item["medication_name"],
+							"generic_name": t_item.get("generic_name") or "",
+							"brand_examples": eq_b,
+							"therapeutic_class": t_item.get("therapeutic_class") or "",
+							"dosage_form": t_item.get("dosage_form") or "Diğer",
+							"route_default": t_item.get("route_default") or "Ağızdan (Oral)",
+							"storage_condition_default": t_item.get("storage_condition_default") or "Oda Sıcaklığı (15-25 °C)",
+						},
+					)

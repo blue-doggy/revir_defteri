@@ -35,7 +35,7 @@ def _ensure_standard_streams() -> None:
 
 _ensure_standard_streams()
 
-_DEFAULT_APP_VERSION = "1.53.0"
+_DEFAULT_APP_VERSION = "1.54.0"
 
 
 def _load_app_version() -> str:

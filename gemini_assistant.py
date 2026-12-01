@@ -1436,6 +1436,7 @@ def chat_with_gemini_assistant(
 	sensitive_names: list[str] | None = None,
 	available_classes: list[str] | None = None,
 	strict_kvkk_pdf: bool = False,
+	medication_db_context: str = "",
 ) -> tuple[bool, str, str, str, dict[str, Any] | None, dict[str, Any] | None]:
 	"""
 	Yüzen sohbet balonundan gelen metin, çoklu dosya eki ve/veya ses kaydını yanıtlar.
@@ -1498,7 +1499,12 @@ def chat_with_gemini_assistant(
 		"   {\"action\":\"cafeteria_export\",\"year_month\":\"YYYY-MM\",\"format\":\"docx | xlsx\"}\n"
 		"23) Çoklu yetişkin/personel veya öğrenci için profil oluşturma + sağlık taraması (boy, kilo, tansiyon, kan şekeri, nabız, ateş, SpO2, görme, işitme, saç/hijyen, not) toplu kaydetme (tablo yapıştırıldığında veya .xlsx/.docx/.csv/.pdf/.jpg/.png tarama listesi eklendiğinde MUTLAKA bunu kullan; onay kartı zorunlu):\n"
 		"   {\"action\":\"record_bulk_screenings\",\"target_group\":\"adult | student | auto\",\"screening_date\":\"YYYY-MM-DD\",\"default_role\":\"Öğretmen / Personel\",\"default_class\":\"\",\"records\":[{\"full_name\":\"Müberra Görgü\",\"person_group\":\"adult\",\"role\":\"Personel\",\"class_name\":\"\",\"student_no\":\"\",\"sex\":\"\",\"birth_date\":\"\",\"height_cm\":168,\"weight_kg\":77.6,\"bp\":\"115-60\",\"glucose_mg_dl\":96,\"glucose_context\":\"Açlık\",\"pulse_bpm\":89,\"temperature_c\":null,\"spo2_pct\":null,\"vision_right\":\"\",\"hair_screening\":\"\",\"hearing_right\":\"\",\"notes\":\"\"}]}\n"
-		"   ÖNEMLİ: Hücrede `-` veya boşluk varsa `null` yaz; alt satıra kaymış tekil sayıları (ör. bir alt satıra düşen nabız değeri) üstteki kişinin satırına birleştir; listedeki tüm kişileri eksiksiz `records` dizisine ekle.\n\n"
+		"   ÖNEMLİ: Hücrede `-` veya boşluk varsa `null` yaz; alt satıra kaymış tekil sayıları (ör. bir alt satıra düşen nabız değeri) üstteki kişinin satırına birleştir; listedeki tüm kişileri eksiksiz `records` dizisine ekle.\n"
+		"24) İlaç Prospektüsü & Veri Bankasına yeni ilaç prospektüsü ekleme veya güncelleme (onay kartı zorunlu):\n"
+		"   {\"action\":\"upsert_medication_prospectus\",\"medications\":[{\"medication_name\":\"...\",\"generic_name\":\"...\",\"brand_examples\":\"...\",\"therapeutic_class\":\"...\",\"dosage_form\":\"Şurup / Süspansiyon\",\"route_default\":\"Ağızdan (Oral)\",\"meal_relation_default\":\"Tok karnına\",\"storage_condition_default\":\"Oda Sıcaklığı (15-25 °C)\",\"general_purpose\":\"...\",\"administration_and_meal\":\"...\",\"max_daily_dose\":\"...\",\"side_effects\":\"...\",\"contraindicated_drugs\":\"...\",\"pediatric_notes\":\"...\"}]}\n"
+		"25) İlaç prospektüsünü resmi Word fişi (.docx) olarak dışa aktarma:\n"
+		"   {\"action\":\"prospectus_export\",\"medication_name\":\"İlaç Adı\",\"format\":\"docx\"}\n"
+		"   NOT: Sana bağlamda `[İLAÇ PROSPEKTÜSÜ & TABİP RESMÎ TİTCK/SGK VERİTABANI ERİŞİMİ]` verildiyse barkod, etken madde, ATC kodu, reçete türü (Kırmızı/Yeşil/Mor/Turuncu) ve SGK eşdeğer/muadil ilaçları doğrudan kesin referans olarak kullan.\n\n"
 		"KRİTİK GÜVENLİK VE ONAY KURALI (VERİ YAZMA / SİLME):\n"
 		"- Veritabanına herhangi bir veri yazacak (sınıf/öğrenci/öğretmen/etkinlik/ölçüm ekleme veya güncelleme) ya da silecek bir komut aldığında:\n"
 		"  1) Yanıtının metin kısmında YAPACAĞIN İŞLEMİ adım adım açıkça TARİF ET (hangi sınıfların/kişilerin/kayıtların ekleneceğini, güncelleneceğini veya silineceğini madde madde yaz) ve 'Onaylıyor musunuz? Aşağıdaki onay kartından onaylayabilirsiniz.' diye kullanıcıdan onay iste.\n"
@@ -1571,6 +1577,8 @@ def chat_with_gemini_assistant(
 		ctx_parts.append(f"[OKUL & REVİR DURUMU]: {school_context} | Mevcut Sınıflar: {cls_hint}")
 	if anon_person_context:
 		ctx_parts.append(f"[SEÇİLİ KİŞİ ANONİM KLİNİK PROFİLİ]: {anon_person_context}")
+	if medication_db_context:
+		ctx_parts.append(medication_db_context)
 	ctx_parts.append(f"[VERİTABANI ŞEMASI (Sadece sql_export gerekirse kullan)]:\n{_DB_SCHEMA_HINT}")
 	if hist_lines:
 		hist_joined = "\n".join(hist_lines)
@@ -4089,7 +4097,16 @@ def lookup_medication_prospectus_with_ai(
 	if not clean_med:
 		return False, {"error": "Sorgulanacak ilaç adı boş olamaz."}, ""
 
-	safe_ctx = anonymize_free_text(str(extra_context or "").strip())
+	raw_extra = str(extra_context or "").strip()
+	if "RESMÎ TABİP" not in raw_extra:
+		try:
+			import medication_prospectus as _mp_ref
+			_auto_tabip = _mp_ref.format_tabip_grounding_for_ai(clean_med)
+			if _auto_tabip:
+				raw_extra = f"{raw_extra}\n{_auto_tabip}".strip()
+		except Exception:
+			pass
+	safe_ctx = anonymize_free_text(raw_extra)
 	existing = existing_fields if isinstance(existing_fields, dict) else {}
 	filled_preview: dict[str, str] = {}
 	for fk in _MED_PROSPECTUS_KEYS:
@@ -4113,7 +4130,7 @@ def lookup_medication_prospectus_with_ai(
 
 GÖREV TALİMATI:
 {mode_note}
-- Kesin olmayan uydurma ticari bilgi verme; çocuklarda/adolesanlarda ve yetişkinlerde dikkat edilmesi gereken doz sınırlarını ayrı vurgula.
+- Kesin olmayan uydurma ticari bilgi verme; eğer [RESMÎ TABİP / TİTCK İLAÇ VERİTABANI KAYDI] verilmişse etken maddeyi, uygulama yolunu, reçete türü uyarısını (özellikle Kırmızı/Yeşil/Mor/Turuncu reçetede Kilitli Revir Dolabı zorunluluğunu) ve SGK eşdeğer piyasa adlarını birebir esas al; çocuklarda/adolesanlarda ve yetişkinlerde doz sınırlarını ayrı vurgula.
 - "route_default" için şu seçeneklerden en uygununu seç: "Ağızdan (Oral)", "Solunum (İnhalasyon / Hava)", "Göz Damlası", "Kulak Damlası", "Burun Spreyi", "Cilt / Dermal (Merhem/Krem)", "Enjeksiyon (Deri Altı/İnsülin)", "Rektal", "Diğer".
 - "meal_relation_default" için şu seçeneklerden en uygununu seç: "Tok karnına", "Aç karnına", "Yemekle birlikte", "Yemekten 30 dk önce", "Fark etmez".
 - "storage_condition_default" için şu seçeneklerden en uygununu seç: "Oda Sıcaklığı (15-25 °C)", "Buzdolabı (+2 / +8 °C)", "Kilitli Revir Dolabı", "Işıktan Korunan Dolap".

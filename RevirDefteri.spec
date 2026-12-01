@@ -52,6 +52,7 @@ datas = [
     (str(PROJECT_ROOT / "app_icon.png"), "."),
     (str(PROJECT_ROOT / "app_icon.ico"), "."),
     (str(PROJECT_ROOT / "turkiye-il-ilce-mahalle-koy.json"), "."),
+    (str(PROJECT_ROOT / "tabip_ilaclardb.json.gz"), "."),
     (str(PROJECT_ROOT / "persantil veriler"), "persantil veriler"),
 ]
 if (PROJECT_ROOT / "app_icon.icns").exists():
