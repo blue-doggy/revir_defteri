@@ -142,7 +142,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.52.3"
+_DEFAULT_APP_VERSION = "1.53.0"
 
 
 def _load_app_version() -> str:
@@ -7846,6 +7846,22 @@ def smart_text_input(
 			ui.session_state[key] = _format_smart_display(field_type, parsed)
 
 	text_kwargs = dict(kwargs)
+	ft_num = (field_type or "").strip().lower()
+	if ft_num in {"pulse", "pulse_bpm", "nabiz", "bp_dia", "dia", "diyastolik"}:
+		text_kwargs.setdefault("numeric_only", "int")
+	elif ft_num in {"fridge_temp", "fridge_temp_c", "buzdolabi_isi"}:
+		text_kwargs.setdefault("numeric_only", "decimal_signed")
+	elif ft_num in {
+		"temperature", "temperature_c", "temp", "ates",
+		"room_temp", "room_temp_c", "oda_isi",
+		"humidity", "humidity_pct", "nem",
+		"height", "height_cm", "boy",
+		"weight", "weight_kg", "kilo",
+		"head_circ", "head_circ_cm", "bas_cevresi",
+		"spo2", "spo2_pct",
+		"glucose", "glucose_mg_dl", "kan_sekeri",
+	}:
+		text_kwargs.setdefault("numeric_only", "decimal")
 	if not in_form:
 		text_kwargs["on_change"] = _on_smart_change
 	if help is not None:
@@ -22667,11 +22683,11 @@ def _render_med_tab_cold_chain(nurse_name: str) -> None:
 			with fc2:
 				f_time = ui.text_input("Saat (SS:DD)", value=datetime.now().strftime("%H:%M"), key="cc_log_time")
 			with fc3:
-				f_fridge_raw = ui.text_input("Buzdolabı (°C)*", value="", placeholder="Örn: 4.5 veya 45", help="2.0 - 8.0 °C arası olmalı (45 yazarsanız 4.5 °C algılanır)", key="cc_fridge_raw")
+				f_fridge_raw = ui.text_input("Buzdolabı (°C)*", value="", placeholder="Örn: 4.5 veya 45", help="2.0 - 8.0 °C arası olmalı (45 yazarsanız 4.5 °C algılanır)", key="cc_fridge_raw", numeric_only="decimal_signed")
 			with fc4:
-				f_room_raw = ui.text_input("Oda Sıcaklığı (°C)", value="", placeholder="Örn: 21.5 veya 215", help="215 yazarsanız 21.5 °C algılanır", key="cc_room_raw")
+				f_room_raw = ui.text_input("Oda Sıcaklığı (°C)", value="", placeholder="Örn: 21.5 veya 215", help="215 yazarsanız 21.5 °C algılanır", key="cc_room_raw", numeric_only="decimal")
 			with fc5:
-				f_hum_raw = ui.text_input("Nem (%)", value="", placeholder="Örn: 45", key="cc_hum_raw")
+				f_hum_raw = ui.text_input("Nem (%)", value="", placeholder="Örn: 45", key="cc_hum_raw", numeric_only="decimal")
 
 			fc6, fc7 = ui.columns([1.5, 2.5])
 			with fc6:

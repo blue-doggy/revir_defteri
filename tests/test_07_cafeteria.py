@@ -2675,6 +2675,166 @@ MİKTAR | BİRİM | MALIN CİNSİ | FİYAT | TUTAR
         self.assertIn("Sabah Kahvaltısı", sched_restored["available_slots"])
         self.assertNotIn("Gece Etüt Ara Öğünü", sched_restored["available_slots"])
 
+    def test_portions_weekly_shopping_ai_bank_autosave_rightclick_and_numeric_guards(self):
+        # 1. Headcount multiplication (slot override + default) & week-by-week ingredient separation
+        d_pilav = caf.upsert_dish_with_ingredients(
+            self.connect,
+            name="Pirinç Pilavı",
+            category="Pilav / Makarna / Börek",
+            ingredients=[
+                {"ingredient_name": "Baldo Pirinç", "amount": 100.0, "unit": "g", "kcal_portion": 350.0, "carbs_portion_g": 76.0},
+            ],
+        )
+        caf.upsert_purchase_invoice(
+            self.connect,
+            invoice_date="2026-10-01",
+            supplier_name="Bakliyat A.Ş.",
+            items=[{"item_name": "Baldo Pirinç", "quantity": 25.0, "unit_type": "kg", "unit_price": 60.0, "vat_rate": 0.0}],
+        )
+        # Week 2 (2026-10-05) -> 80 portions explicit; Week 3 (2026-10-12) -> default (50 portions)
+        caf.upsert_menu_plan_slot(
+            self.connect,
+            plan_date="2026-10-05",
+            meal_slot="Öğle Yemeği",
+            dish_ids=[d_pilav],
+            planned_portions=80,
+        )
+        caf.upsert_menu_plan_slot(
+            self.connect,
+            plan_date="2026-10-12",
+            meal_slot="Öğle Yemeği",
+            dish_ids=[d_pilav],
+            planned_portions=0,
+        )
+        shop = caf.build_menu_shopping_list(self.connect, "2026-10", diner_count=50)
+        # Total = (80 * 100g) + (50 * 100g) = 8 kg + 5 kg = 13 kg -> 13 * 60 = 780 TL
+        self.assertEqual(shop["items"][0]["Toplam İhtiyaç"], 13.0)
+        self.assertAlmostEqual(shop["estimated_total_tl"], 780.0, places=2)
+        wks_with_items = [w for w in shop["weeks"] if w["items"]]
+        self.assertEqual(len(wks_with_items), 2)
+        self.assertEqual(wks_with_items[0]["items"][0]["Toplam İhtiyaç"], 8.0)
+        self.assertEqual(wks_with_items[1]["items"][0]["Toplam İhtiyaç"], 5.0)
+
+        xl_bytes = caf.build_shopping_list_excel(shop, "2026-10")
+        wb = openpyxl.load_workbook(io.BytesIO(xl_bytes), read_only=True)
+        self.assertGreaterEqual(len(wb.sheetnames), 3)
+        self.assertTrue(wb.sheetnames[0].startswith("Aylik_Toplam"))
+        wb.close()
+
+        # 2. Zero-button auto-save + new dish AI auto-registration to Dishes Bank + Right-click edit dialog
+        revir_ui.reset_session()
+        ai_dish_json = json.dumps({
+            "portion_g": 220,
+            "protein_g": 18.0,
+            "fat_g": 12.0,
+            "recipe_notes": "Fırında pişirilir",
+            "ingredients": [
+                {"ingredient_name": "Dana Kıyma", "amount": 90, "unit": "g", "kcal_portion": 210, "carbs_portion_g": 0, "allergen_tag": ""},
+                {"ingredient_name": "Galeta Unu", "amount": 15, "unit": "g", "kcal_portion": 55, "carbs_portion_g": 11, "allergen_tag": "Gluten (Buğday/Arpa)"},
+            ],
+        }, ensure_ascii=False)
+        ctx_ai = {
+            "connect_db": self.connect,
+            "get_app_settings": persantil.get_app_settings,
+            "save_app_settings": persantil.save_app_settings,
+            "_get_active_gemini_config": lambda: (True, "fake-key", "gemini-3-flash-preview"),
+            "mask_kvkk_value": persantil.mask_kvkk_value,
+            "clear_all_data_caches": persantil.clear_all_data_caches,
+            "is_section_visible": persantil.is_section_visible,
+        }
+        # Render Week 2 (which contains 2026-10-05..2026-10-09)
+        out_init = revir_ui.run_action_headless(
+            lambda: caf._render_tab_menu_planner(ctx_ai, "2026-10", persantil.get_app_settings()),
+            {"action": "render"},
+        )
+        init_html = str(out_init.get("main_html") or "")
+        self.assertNotIn("caf_save_slot_", init_html)
+        self.assertNotIn("caf_btn_save_wk_all", init_html)
+        self.assertIn("caf_btn_oneclick_ai_wk", init_html)
+
+        # Switch to 2. Hafta (05 - 09 Ekim)
+        wk2_lbl = next(
+            lbl for lbl in [
+                f"{i + 1}. Hafta ({w[0]['day_num']} – {w[-1]['day_num']} Ekim)"
+                for i, w in enumerate(caf._group_month_days_by_week(caf.get_month_workdays_info(self.connect, "2026-10")))
+            ]
+            if "5" in lbl
+        )
+        revir_ui.session_state["caf_menu_wk_pick"] = wk2_lbl
+        revir_ui.run_action_headless(
+            lambda: caf._render_tab_menu_planner(ctx_ai, "2026-10", persantil.get_app_settings()),
+            {"action": "render"},
+        )
+
+        # Simulate typing a brand-new dish in "+ Yeni Yemek / Ek Kalem" and clicking elsewhere (change action, NO save button!)
+        with mock.patch.object(gemini_assistant, "call_gemini", return_value=(True, ai_dish_json, "gemini-3-flash-preview")):
+            out_auto = revir_ui.run_action_headless(
+                lambda: caf._render_tab_menu_planner(ctx_ai, "2026-10", persantil.get_app_settings()),
+                {"action": "change", "key": "caf_ex_2026-10-06_Öğle Yemeği", "value": "İzmir Köfte"},
+            )
+        self.assertNotIn("Traceback", json.dumps(out_auto, ensure_ascii=False))
+        all_dishes = caf.get_all_dishes(self.connect)
+        kofte = next((d for d in all_dishes if d["name"] == "İzmir Köfte"), None)
+        self.assertIsNotNone(kofte, "New dish must be auto-registered into cafeteria_dishes!")
+        self.assertAlmostEqual(float(kofte["total_kcal"]), 265.0, places=1)
+        self.assertEqual(len(kofte["ingredients"]), 2)
+
+        plans_oct = caf.get_menu_plans_for_month(self.connect, "2026-10")
+        self.assertIn(("2026-10-06", "Öğle Yemeği"), plans_oct)
+        self.assertIn(int(kofte["id"]), plans_oct[("2026-10-06", "Öğle Yemeği")]["dish_ids"])
+
+        # 3. Right-click on the selected dish chip -> opens Yemekler Bankası pop-up editor dialog!
+        all_dish_ids = [int(d["id"]) for d in all_dishes]
+        kofte_opt_idx = all_dish_ids.index(int(kofte["id"]))
+        out_ctx = revir_ui.run_action_headless(
+            lambda: caf._render_tab_menu_planner(ctx_ai, "2026-10", persantil.get_app_settings()),
+            {"action": "chip_context", "key": "caf_ms_2026-10-06_Öğle Yemeği", "value": kofte_opt_idx},
+        )
+        dlg_html = str(out_ctx.get("dialog_html") or "")
+        self.assertIn("İzmir Köfte", dlg_html)
+        self.assertIn("Dana Kıyma", dlg_html)
+        revir_ui.run_action_headless(
+            lambda: caf._render_tab_menu_planner(ctx_ai, "2026-10", persantil.get_app_settings()),
+            {"action": "close_dialog", "all": True},
+        )
+
+        # 4. 1-Click AI Auto-Planner button inside Weekly Menu tab
+        oneclick_json = json.dumps({
+            "plans": [
+                {"plan_date": "2026-10-07", "meal_slot": "Öğle Yemeği", "dishes": [{"name": "İzmir Köfte"}, {"name": "Pirinç Pilavı"}]},
+                {"plan_date": "2026-10-08", "meal_slot": "Öğle Yemeği", "dishes": [{"name": "Pirinç Pilavı"}]},
+            ]
+        }, ensure_ascii=False)
+        with mock.patch.object(gemini_assistant, "call_gemini", return_value=(True, oneclick_json, "gemini-3-flash-preview")):
+            out_ap = revir_ui.run_action_headless(
+                lambda: caf._render_tab_menu_planner(ctx_ai, "2026-10", persantil.get_app_settings()),
+                {"action": "click", "key": "caf_btn_oneclick_ai_wk"},
+            )
+        self.assertNotIn("Traceback", json.dumps(out_ap, ensure_ascii=False))
+        plans_after_ap = caf.get_menu_plans_for_month(self.connect, "2026-10")
+        self.assertIn(("2026-10-07", "Öğle Yemeği"), plans_after_ap)
+        self.assertEqual(len(plans_after_ap[("2026-10-07", "Öğle Yemeği")]["dish_ids"]), 2)
+
+        # 5. Strict numeric-only input guard vs mixed-format preservation
+        def _mini_num_app():
+            persantil.smart_text_input("Ateş (°C)", "temperature", key="t_num_temp")
+            persantil.smart_text_input("Nabız (/dk)", "pulse", key="t_num_pulse")
+            persantil.smart_text_input("Büyük Tansiyon", "bp_sys", key="t_mix_bp", paired_dia_key="t_num_dia")
+            revir_ui.text_input("Serbest Not", key="t_free_txt")
+
+        revir_ui.reset_session()
+        out_n1 = revir_ui.run_action_headless(_mini_num_app, {"action": "render"})
+        n_html = str(out_n1.get("main_html") or "")
+        self.assertIn('data-num-mode="decimal"', n_html)
+        self.assertIn('data-num-mode="int"', n_html)
+
+        # Letters pasted/sent to pure numeric fields are stripped; mixed BP "120/80" is preserved!
+        revir_ui.run_action_headless(_mini_num_app, {"action": "change", "key": "t_num_pulse", "value": "abc84bpm"})
+        self.assertEqual(revir_ui.session_state["t_num_pulse"], "84")
+        revir_ui.run_action_headless(_mini_num_app, {"action": "change", "key": "t_mix_bp", "value": "120/80"})
+        self.assertEqual(revir_ui.session_state["t_mix_bp"], "120")
+        self.assertEqual(revir_ui.session_state["t_num_dia"], "80")
+
 
 if __name__ == "__main__":
     unittest.main()

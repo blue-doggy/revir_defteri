@@ -1242,6 +1242,7 @@ def _render_tab_bolus_calculator(
 				value="",
 				placeholder="Örn: 145",
 				key=f"ins_calc_bg_{student_id}",
+				numeric_only="decimal",
 			)
 			bg_val: float | None = None
 			if bg_raw and str(bg_raw).strip():

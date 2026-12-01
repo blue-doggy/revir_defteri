@@ -1071,6 +1071,7 @@ class _RenderContext:
 		self.active_form_id: str | None = None
 		self.clicked_button: str | None = None
 		self.submitted_form: str | None = None
+		self.chip_context_event: tuple[str, int] | None = None
 		self.widget_counter: dict[str, int] = {}
 		self.dialog_rendered_this_pass: bool = False
 		self.balloons_triggered: bool = False
@@ -1303,6 +1304,28 @@ def _df_fingerprint(df: pd.DataFrame) -> str:
 		return h.hexdigest()
 	except Exception:
 		return str(id(df))
+
+
+def _sanitize_numeric_text(raw_val: Any, mode: str | None) -> str:
+	if raw_val is None:
+		return ""
+	s = str(raw_val)
+	m = str(mode or "").strip().lower()
+	if m not in {"int", "int_signed", "decimal", "decimal_signed"}:
+		return s
+	allow_neg = "signed" in m
+	allow_dec = "decimal" in m
+	out_chars: list[str] = []
+	has_sep = False
+	for ch in s:
+		if "0" <= ch <= "9":
+			out_chars.append(ch)
+		elif ch == "-" and allow_neg and not out_chars:
+			out_chars.append("-")
+		elif ch in (".", ",") and allow_dec and not has_sep:
+			has_sep = True
+			out_chars.append(ch)
+	return "".join(out_chars)
 
 
 def _parse_editor_number(raw_val: Any) -> float:
@@ -1868,11 +1891,14 @@ class _UIContainer:
 			f'{_format_inline_md(label, escape_html=True)}</button></div>'
 		)
 
-	def text_input(self, label: str, value: str | None = "", *, max_chars: int | None = None, key: str | None = None, type: str = "default", help: str | None = None, placeholder: str | None = None, disabled: bool = False, label_visibility: str = "visible", on_change: Callable | None = None, args: tuple | None = None, kwargs: dict | None = None) -> str:
+	def text_input(self, label: str, value: str | None = "", *, max_chars: int | None = None, key: str | None = None, type: str = "default", help: str | None = None, placeholder: str | None = None, disabled: bool = False, label_visibility: str = "visible", on_change: Callable | None = None, args: tuple | None = None, kwargs: dict | None = None, numeric_only: str | None = None) -> str:
 		if self._target_list is not None or self._is_sidebar:
 			with self:
-				return _root.text_input(label, value=value, max_chars=max_chars, key=key, type=type, help=help, placeholder=placeholder, disabled=disabled, label_visibility=label_visibility, on_change=on_change, args=args, kwargs=kwargs)
+				return _root.text_input(label, value=value, max_chars=max_chars, key=key, type=type, help=help, placeholder=placeholder, disabled=disabled, label_visibility=label_visibility, on_change=on_change, args=args, kwargs=kwargs, numeric_only=numeric_only)
 		ctx = _get_ctx()
+		norm_num_mode = str(numeric_only).strip().lower() if numeric_only else None
+		if norm_num_mode not in {"int", "int_signed", "decimal", "decimal_signed"}:
+			norm_num_mode = None
 		is_keyed = key is not None
 		wid = str(key) if is_keyed else ctx.next_auto_id("txt", label)
 		if is_keyed:
@@ -1884,8 +1910,14 @@ class _UIContainer:
 			if wid not in ctx.session.widget_values:
 				ctx.session.widget_values[wid] = "" if value is None else str(value)
 			cur_str = str(ctx.session.widget_values[wid] or "")
+		if norm_num_mode and cur_str:
+			cur_str = _sanitize_numeric_text(cur_str, norm_num_mode)
+			if is_keyed:
+				ctx.session.session_state[wid] = cur_str
+			else:
+				ctx.session.widget_values[wid] = cur_str
 
-		self._register_widget_meta(wid, is_keyed, {"kind": "text"}, on_change=on_change, args=args, kwargs=kwargs)
+		self._register_widget_meta(wid, is_keyed, {"kind": "text", "numeric_only": norm_num_mode}, on_change=on_change, args=args, kwargs=kwargs)
 		inp_type = "password" if type == "password" else "text"
 		in_form_attr = f' data-form="{html_lib.escape(ctx.active_form_id, quote=True)}"' if ctx.active_form_id else ""
 		ph_attr = f' placeholder="{html_lib.escape(str(placeholder), quote=True)}"' if placeholder else ""
@@ -1893,14 +1925,23 @@ class _UIContainer:
 		max_attr = f' maxlength="{int(max_chars)}"' if max_chars else ""
 		esc_wid = html_lib.escape(wid, quote=True)
 		lbl = _label_html(label, label_visibility, help, html_for=f"inp_{wid}")
+		if norm_num_mode:
+			imode_v = "numeric" if norm_num_mode.startswith("int") else "decimal"
+			num_attrs = f' inputmode="{imode_v}" data-num-mode="{norm_num_mode}"'
+			oninput_js = f"window.__revirSanitizeNumeric(this, \'{norm_num_mode}\');window.__revirMarkDirty(\'{esc_wid}\', this.value)"
+			onkeydown_js = f"if(!window.__revirFilterNumericKey(event, this, \'{norm_num_mode}\'))return false;if(event.key===\'Enter\'){{event.preventDefault();this.blur();}}"
+		else:
+			num_attrs = ""
+			oninput_js = f"window.__revirMarkDirty(\'{esc_wid}\', this.value)"
+			onkeydown_js = "if(event.key===\'Enter\'){event.preventDefault();this.blur();}"
 		ctx.emit(
 			f'<div class="revir-field" data-widget="text_input">'
 			f'{lbl}'
-			f'<input id="inp_{esc_wid}" type="{inp_type}" class="revir-input" data-key="{esc_wid}" data-kind="text"{in_form_attr} '
+			f'<input id="inp_{esc_wid}" type="{inp_type}"{num_attrs} class="revir-input" data-key="{esc_wid}" data-kind="text"{in_form_attr} '
 			f'aria-label="{html_lib.escape(label, quote=True)}" value="{html_lib.escape(cur_str, quote=True)}"{ph_attr}{dis_attr}{max_attr} '
-			f'oninput="window.__revirMarkDirty(\'{esc_wid}\', this.value)" '
+			f'oninput="{oninput_js}" '
 			f'onchange="window.__revirFieldChange(\'{esc_wid}\', this.value, this)" '
-			f'onkeydown="if(event.key===\'Enter\'){{event.preventDefault();this.blur();}}"/>'
+			f'onkeydown="{onkeydown_js}"/>'
 			f'</div>'
 		)
 		return cur_str
@@ -1972,13 +2013,16 @@ class _UIContainer:
 		dis_attr = " disabled" if disabled else ""
 		esc_wid = html_lib.escape(wid, quote=True)
 		lbl = _label_html(label, label_visibility, help, html_for=f"inp_{wid}")
+		allow_neg = (min_value is None) or (float(min_value) < 0)
+		num_mode = ("decimal_signed" if allow_neg else "decimal") if is_float else ("int_signed" if allow_neg else "int")
+		imode_v = "decimal" if is_float else "numeric"
 		ctx.emit(
 			f'<div class="revir-field" data-widget="number_input">{lbl}'
-			f'<input id="inp_{esc_wid}" type="text" inputmode="decimal" class="revir-input" data-key="{esc_wid}" data-kind="number"{in_form_attr} '
+			f'<input id="inp_{esc_wid}" type="text" inputmode="{imode_v}" data-num-mode="{num_mode}" class="revir-input" data-key="{esc_wid}" data-kind="number"{in_form_attr} '
 			f'aria-label="{html_lib.escape(label, quote=True)}" value="{html_lib.escape(disp, quote=True)}"{ph_attr}{dis_attr} '
-			f'oninput="window.__revirMarkDirty(\'{esc_wid}\', this.value)" '
+			f'oninput="window.__revirSanitizeNumeric(this, \'{num_mode}\');window.__revirMarkDirty(\'{esc_wid}\', this.value)" '
 			f'onchange="window.__revirFieldChange(\'{esc_wid}\', this.value, this)" '
-			f'onkeydown="if(event.key===\'Enter\'){{event.preventDefault();this.blur();}}"/></div>'
+			f'onkeydown="if(!window.__revirFilterNumericKey(event, this, \'{num_mode}\'))return false;if(event.key===\'Enter\'){{event.preventDefault();this.blur();}}"/></div>'
 		)
 		return cur_val
 
@@ -2098,10 +2142,10 @@ class _UIContainer:
 		)
 		return cur
 
-	def multiselect(self, label: str, options: Iterable[Any], default: Any = None, *, format_func: Callable[[Any], str] = str, key: str | None = None, help: str | None = None, on_change: Callable | None = None, args: tuple | None = None, kwargs: dict | None = None, placeholder: str = "Seçim yapın...", disabled: bool = False, label_visibility: str = "visible") -> list[Any]:
+	def multiselect(self, label: str, options: Iterable[Any], default: Any = None, *, format_func: Callable[[Any], str] = str, key: str | None = None, help: str | None = None, on_change: Callable | None = None, args: tuple | None = None, kwargs: dict | None = None, placeholder: str = "Seçim yapın...", disabled: bool = False, label_visibility: str = "visible", on_chip_context: Callable[[Any], None] | None = None, chip_context_label: str = "✏️ Düzenle") -> list[Any]:
 		if self._target_list is not None or self._is_sidebar:
 			with self:
-				return _root.multiselect(label, options, default=default, format_func=format_func, key=key, help=help, on_change=on_change, args=args, kwargs=kwargs, placeholder=placeholder, disabled=disabled, label_visibility=label_visibility)
+				return _root.multiselect(label, options, default=default, format_func=format_func, key=key, help=help, on_change=on_change, args=args, kwargs=kwargs, placeholder=placeholder, disabled=disabled, label_visibility=label_visibility, on_chip_context=on_chip_context, chip_context_label=chip_context_label)
 		ctx = _get_ctx()
 		opts = list(options)
 		is_keyed = key is not None
@@ -2137,20 +2181,31 @@ class _UIContainer:
 		labels_list = [str(format_func(o)) for o in opts]
 		self._register_widget_meta(wid, is_keyed, {"kind": "multiselect", "options": opts}, on_change=on_change, args=args, kwargs=kwargs)
 
+		if (not disabled) and on_chip_context is not None and ctx.chip_context_event is not None and ctx.chip_context_event[0] == wid:
+			ev_idx = ctx.chip_context_event[1]
+			ctx.chip_context_event = None
+			if 0 <= ev_idx < len(opts):
+				on_chip_context(opts[ev_idx])
+
 		esc_wid = html_lib.escape(wid, quote=True)
 		in_form_attr = f' data-form="{html_lib.escape(ctx.active_form_id, quote=True)}"' if ctx.active_form_id else ""
+		ctx_lbl_attr = f' data-ctx-label="{html_lib.escape(str(chip_context_label or "✏️ Düzenle"), quote=True)}"' if on_chip_context is not None else ""
+		chip_cls = "revir-chip revir-chip-ctx" if on_chip_context is not None else "revir-chip"
+		chip_tip = f' title="{html_lib.escape("Sağ tık: " + str(chip_context_label or "✏️ Düzenle"), quote=True)}"' if on_chip_context is not None else ""
 		lbl = _label_html(label, label_visibility, help)
 		opts_json = html_lib.escape(json.dumps(labels_list, ensure_ascii=False), quote=True)
 		sel_json = html_lib.escape(json.dumps(sel_indices), quote=True)
 		chips = "".join(
-			f'<span class="revir-chip">{html_lib.escape(labels_list[i])}'
+			f'<span class="{chip_cls}"{chip_tip}'
+			+ (f' oncontextmenu="window.__revirChipContextMenu(event, \'{esc_wid}\', {i})"' if on_chip_context is not None else "")
+			+ f'>{html_lib.escape(labels_list[i])}'
 			f'<button type="button" class="revir-chip-x" onclick="window.__revirMultiRemove(\'{esc_wid}\', {i}, event)">×</button></span>'
 			for i in sel_indices
 		)
 		ph = "" if sel_indices else (placeholder or "Seçim yapın...")
 		ctx.emit(
 			f'<div class="revir-field" data-widget="multiselect">{lbl}'
-			f'<div class="revir-multi" data-key="{esc_wid}" data-kind="multiselect" data-selected="{sel_json}" data-options="{opts_json}"{in_form_attr}>'
+			f'<div class="revir-multi" data-key="{esc_wid}" data-kind="multiselect" data-selected="{sel_json}" data-options="{opts_json}"{ctx_lbl_attr}{in_form_attr}>'
 			f'<div class="revir-multi-control" onclick="window.__revirOpenMulti(\'{esc_wid}\', event)">'
 			f'{chips}<input type="text" class="revir-multi-search" placeholder="{html_lib.escape(ph, quote=True)}" {"disabled" if disabled else ""} '
 			f'onfocus="window.__revirOpenMulti(\'{esc_wid}\', event)" onkeydown="window.__revirMultiKey(\'{esc_wid}\', event)" oninput="window.__revirFilterMulti(\'{esc_wid}\', this.value)" autocomplete="off"/>'
@@ -2619,15 +2674,31 @@ class _UIContainer:
 				else:
 					is_num_col = isinstance(cc, _ColumnConfig) and cc.kind == "number"
 					disp_v = _format_df_cell(val, None if is_num_col else (cc if isinstance(cc, _ColumnConfig) else None))
-					imode = ' inputmode="decimal"' if is_num_col else ""
+					if is_num_col and isinstance(cc, _ColumnConfig):
+						ed_allow_neg = (cc.min_value is None) or (float(cc.min_value) < 0)
+						ed_is_int = (
+							isinstance(cc.step, int)
+							and not isinstance(cc.step, bool)
+							and not isinstance(cc.min_value, float)
+							and not isinstance(cc.max_value, float)
+							and not (cc.format and "f" in str(cc.format))
+						)
+						ed_num_mode = ("int_signed" if ed_allow_neg else "int") if ed_is_int else ("decimal_signed" if ed_allow_neg else "decimal")
+						imode = f' inputmode="{"numeric" if ed_is_int else "decimal"}" data-num-mode="{ed_num_mode}"'
+						ed_san_inp = f'window.__revirSanitizeNumeric(this, "{ed_num_mode}");'
+						ed_key_guard = f"if(!window.__revirFilterNumericKey(event, this, '{ed_num_mode}'))return false;"
+					else:
+						imode = ""
+						ed_san_inp = ""
+						ed_key_guard = ""
 					tds.append(
 						f'<td class="revir-ed-cell">'
 						f'<input id="{cell_id}" type="text"{imode} class="revir-ed-input" '
 						f'data-ed-row="{vis_r_idx}" data-ed-col="{c_idx}" '
 						f'value="{html_lib.escape(disp_v, quote=True)}" '
-						f"oninput='window.__revirEditorDirty(\"{esc_key}\", \"{row_kind}\", {row_id}, {safe_col}, this.value)' "
+						f"oninput='{ed_san_inp}window.__revirEditorDirty(\"{esc_key}\", \"{row_kind}\", {row_id}, {safe_col}, this.value)' "
 						f"onchange='window.__revirEditorCell(\"{esc_key}\", \"{row_kind}\", {row_id}, {safe_col}, this.value, \"{cell_id}\")' "
-						f'onkeydown="if(event.key===\'Enter\'){{event.preventDefault();window.__revirEditorEnter(this);}}"/></td>'
+						f'onkeydown="{ed_key_guard}if(event.key===\'Enter\'){{event.preventDefault();window.__revirEditorEnter(this);}}"/></td>'
 					)
 
 			if is_dynamic:
@@ -2970,7 +3041,10 @@ def _convert_wire_value(wid: str, raw_val: Any, session: _AppSession) -> Any:
 	meta = session.widget_meta.get(wid) or {}
 	kind = meta.get("kind", "text")
 	if kind == "text":
-		return "" if raw_val is None else str(raw_val)
+		s_val = "" if raw_val is None else str(raw_val)
+		if meta.get("numeric_only"):
+			s_val = _sanitize_numeric_text(s_val, str(meta["numeric_only"]))
+		return s_val
 	if kind == "bool":
 		return bool(raw_val)
 	if kind == "number":
@@ -3093,6 +3167,7 @@ def _execute_render_cycle(app_fn: Callable[[], None], session: _AppSession, payl
 
 		clicked_button: str | None = None
 		submitted_form: str | None = None
+		chip_context_event: tuple[str, int] | None = None
 
 		# 2. Eylem tipini işle
 		if action == "click" and act_key:
@@ -3186,6 +3261,12 @@ def _execute_render_cycle(app_fn: Callable[[], None], session: _AppSession, payl
 		elif action == "sidebar_toggle":
 			session.sidebar_collapsed = bool(act_val)
 
+		elif action == "chip_context" and act_key:
+			try:
+				chip_context_event = (str(act_key), int(act_val))
+			except (TypeError, ValueError):
+				chip_context_event = None
+
 		# 3. Uygulama fonksiyonunu rerun döngüsü ile yürüt
 		last_ctx: _RenderContext | None = None
 		error_trace: str | None = None
@@ -3194,6 +3275,7 @@ def _execute_render_cycle(app_fn: Callable[[], None], session: _AppSession, payl
 			ctx = _RenderContext(session)
 			ctx.clicked_button = clicked_button
 			ctx.submitted_form = submitted_form
+			ctx.chip_context_event = chip_context_event
 			_LOCAL_CTX.ctx = ctx
 			session.callbacks.clear()
 
@@ -3232,6 +3314,7 @@ def _execute_render_cycle(app_fn: Callable[[], None], session: _AppSession, payl
 			if rerun_req is not None:
 				clicked_button = None
 				submitted_form = None
+				chip_context_event = None
 				if rerun_req.scope != "fragment":
 					session.pop_dialog()
 				continue
@@ -3639,6 +3722,26 @@ html, body {
 	padding: 2px 7px; font-size: 0.81rem; font-weight: 600;
 }
 .revir-chip-x { border: none; background: transparent; color: inherit; cursor: pointer; font-weight: 800; padding: 0 2px; font-size: 14px; line-height: 1; }
+.revir-chip-ctx { cursor: context-menu; transition: background 0.14s, border-color 0.14s, transform 0.1s; }
+.revir-chip-ctx:hover { background: rgba(13,148,136,0.23); border-color: var(--teal); }
+#revir-ctx-menu {
+	position: fixed; z-index: 99998; display: none; min-width: 196px; max-width: 280px;
+	background: var(--card-bg); color: var(--text-main); border: 1px solid var(--line);
+	border-radius: 10px; padding: 5px; box-shadow: 0 14px 36px rgba(15,23,42,0.26);
+	animation: revirPopIn 0.11s ease;
+}
+#revir-ctx-menu.open { display: block; }
+.revir-ctx-hdr {
+	padding: 5px 9px 4px 9px; font-size: 11px; font-weight: 700; color: var(--text-muted);
+	border-bottom: 1px solid var(--line); margin-bottom: 3px;
+	white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.revir-ctx-item {
+	width: 100%; display: flex; align-items: center; gap: 7px; padding: 7px 10px;
+	border: none; border-radius: 7px; background: transparent; color: var(--text-heading);
+	font-family: inherit; font-size: 12.8px; font-weight: 700; cursor: pointer; text-align: left;
+}
+.revir-ctx-item:hover { background: var(--mint); color: var(--teal); }
 
 /* Sekmeler (Yatay, Dikey & Segmented Hap) */
 .revir-tabs { margin: 8px 0 14px 0; }
@@ -5508,7 +5611,120 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 		}
 	}
 
-	// Genel pencere olayları
+	// Genel pencere olayları & salt sayısal giriş koruması
+	window.__revirSanitizeNumericStr = function(raw, mode) {
+		if (raw === null || raw === undefined) return "";
+		var s = String(raw);
+		var m = String(mode || "decimal").toLowerCase();
+		var allowNeg = m.indexOf("signed") !== -1;
+		var allowDec = m.indexOf("decimal") !== -1;
+		var out = "";
+		var hasSep = false;
+		for (var i = 0; i < s.length; i++) {
+			var ch = s.charAt(i);
+			if (ch >= "0" && ch <= "9") {
+				out += ch;
+			} else if (ch === "-" && allowNeg && out.length === 0) {
+				out += "-";
+			} else if ((ch === "." || ch === ",") && allowDec && !hasSep) {
+				hasSep = true;
+				out += ch;
+			}
+		}
+		return out;
+	};
+
+	window.__revirSanitizeNumeric = function(el, mode) {
+		if (!el || typeof el.value !== "string") return;
+		var cleaned = window.__revirSanitizeNumericStr(el.value, mode);
+		if (cleaned !== el.value) {
+			var pos = typeof el.selectionStart === "number" ? el.selectionStart : cleaned.length;
+			var diff = el.value.length - cleaned.length;
+			el.value = cleaned;
+			try {
+				var nextPos = Math.max(0, Math.min(cleaned.length, pos - diff));
+				el.setSelectionRange(nextPos, nextPos);
+			} catch (_e) {}
+		}
+	};
+
+	window.__revirFilterNumericKey = function(ev, el, mode) {
+		if (!ev) return true;
+		if (ev.ctrlKey || ev.metaKey || ev.altKey) return true;
+		var k = ev.key;
+		if (!k || k.length > 1) return true; // Backspace, Delete, Tab, Enter, Arrow*, Home, End, F-keys
+		if (k >= "0" && k <= "9") return true;
+		var m = String(mode || "decimal").toLowerCase();
+		var allowNeg = m.indexOf("signed") !== -1;
+		var allowDec = m.indexOf("decimal") !== -1;
+		var val = (el && typeof el.value === "string") ? el.value : "";
+		var selStart = (el && typeof el.selectionStart === "number") ? el.selectionStart : val.length;
+		var selEnd = (el && typeof el.selectionEnd === "number") ? el.selectionEnd : selStart;
+		var rem = val.slice(0, selStart) + val.slice(selEnd);
+		if ((k === "." || k === ",") && allowDec) {
+			if (rem.indexOf(".") === -1 && rem.indexOf(",") === -1) return true;
+		}
+		if (k === "-" && allowNeg) {
+			if (selStart === 0 && rem.indexOf("-") === -1) return true;
+		}
+		ev.preventDefault();
+		return false;
+	};
+
+	window.__revirCloseContextMenu = function() {
+		var cm = document.getElementById("revir-ctx-menu");
+		if (cm) cm.classList.remove("open");
+	};
+
+	window.__revirChipContextMenu = function(ev, key, optIdx) {
+		if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+		var wrap = document.querySelector('.revir-multi[data-key="' + CSS.escape(key) + '"]');
+		if (!wrap || !wrap.dataset.ctxLabel) return false;
+		var opts = [];
+		try { opts = JSON.parse(wrap.dataset.options || "[]"); } catch (_e) {}
+		var itemTitle = opts[optIdx] ? String(opts[optIdx]) : "";
+		var actLabel = wrap.dataset.ctxLabel || "✏️ Düzenle";
+		var cm = document.getElementById("revir-ctx-menu");
+		if (!cm) {
+			cm = document.createElement("div");
+			cm.id = "revir-ctx-menu";
+			document.body.appendChild(cm);
+		}
+		cm.innerHTML = (itemTitle ? '<div class="revir-ctx-hdr">' + escHtml(itemTitle) + '</div>' : '')
+			+ '<button type="button" class="revir-ctx-item" id="revir-ctx-act-btn">' + escHtml(actLabel) + '</button>';
+		var btn = cm.querySelector("#revir-ctx-act-btn");
+		if (btn) {
+			btn.onclick = function(cev) {
+				if (cev) { cev.preventDefault(); cev.stopPropagation(); }
+				window.__revirCloseContextMenu();
+				closeAllMenus();
+				sendAction({ action: "chip_context", key: key, value: optIdx });
+			};
+		}
+		cm.classList.add("open");
+		var vw = window.innerWidth || document.documentElement.clientWidth || 1200;
+		var vh = window.innerHeight || document.documentElement.clientHeight || 800;
+		var x = (ev && typeof ev.clientX === "number") ? ev.clientX : 120;
+		var y = (ev && typeof ev.clientY === "number") ? ev.clientY : 120;
+		var rect = cm.getBoundingClientRect();
+		var mw = rect.width || 210;
+		var mh = rect.height || 68;
+		cm.style.left = Math.max(8, Math.min(x, vw - mw - 10)) + "px";
+		cm.style.top = Math.max(8, Math.min(y, vh - mh - 10)) + "px";
+		return false;
+	};
+
+	document.addEventListener("click", function(ev) {
+		var cm = document.getElementById("revir-ctx-menu");
+		if (cm && cm.classList.contains("open") && (!ev.target || !cm.contains(ev.target))) {
+			window.__revirCloseContextMenu();
+		}
+	});
+	document.addEventListener("keydown", function(ev) {
+		if (ev && ev.key === "Escape") window.__revirCloseContextMenu();
+	});
+	window.addEventListener("scroll", function() { window.__revirCloseContextMenu(); }, true);
+
 	window.__revirMarkDirty = function(key, val) {
 		pendingInputs[key] = val;
 	};
@@ -5765,12 +5981,15 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 		var sel = JSON.parse(wrap.dataset.selected || "[]");
 		var q = (filterTxt || "").toLocaleLowerCase("tr-TR").trim();
 		var html = [];
+		var hasCtx = !!(wrap.dataset && wrap.dataset.ctxLabel);
+		var escKeyJs = key.replace(/'/g, "\\'");
 		for (var i = 0; i < opts.length; i++) {
 			var txt = String(opts[i]);
 			if (q && txt.toLocaleLowerCase("tr-TR").indexOf(q) === -1) continue;
 			var isSel = sel.indexOf(i) !== -1;
 			var kbdCls = html.length === 0 ? " kbd-active" : "";
-			html.push('<div class="revir-combo-opt' + (isSel ? " selected" : "") + kbdCls + '" data-opt-idx="' + i + '" onmousedown="window.__revirMultiToggle(\'' + key.replace(/'/g, "\\'") + '\', ' + i + ', event)">'
+			var ctxAttr = hasCtx ? ' title="Sağ tık: ' + escHtml(wrap.dataset.ctxLabel) + '" oncontextmenu="return window.__revirChipContextMenu(event, \'' + escKeyJs + '\', ' + i + ')"' : "";
+			html.push('<div class="revir-combo-opt' + (isSel ? " selected" : "") + kbdCls + '" data-opt-idx="' + i + '" onmousedown="if(event.button===0)window.__revirMultiToggle(\'' + escKeyJs + '\', ' + i + ', event)"' + ctxAttr + '>'
 				+ '<span>' + (isSel ? "☑" : "☐") + '</span><span>' + escHtml(txt) + '</span></div>');
 			if (html.length >= 200) break;
 		}
@@ -5852,10 +6071,15 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 		var ctrl = wrap.querySelector(".revir-multi-control");
 		var inp = wrap.querySelector(".revir-multi-search");
 		if (!ctrl || !inp) return;
+		var hasCtx = !!(wrap.dataset && wrap.dataset.ctxLabel);
 		ctrl.querySelectorAll(".revir-chip").forEach(function(c) { c.remove(); });
 		sel.forEach(function(i) {
 			var sp = document.createElement("span");
-			sp.className = "revir-chip";
+			sp.className = hasCtx ? "revir-chip revir-chip-ctx" : "revir-chip";
+			if (hasCtx) {
+				sp.title = "Sağ tık: " + wrap.dataset.ctxLabel;
+				sp.oncontextmenu = function(ev) { return window.__revirChipContextMenu(ev, key, i); };
+			}
 			sp.innerHTML = escHtml(opts[i] || "") + '<button type="button" class="revir-chip-x" onclick="window.__revirMultiRemove(\'' + key.replace(/'/g, "\\'") + '\', ' + i + ', event)">×</button>';
 			ctrl.insertBefore(sp, inp);
 		});

@@ -1299,6 +1299,8 @@ def ensure_cafeteria_tables(connection: sqlite3.Connection) -> None:
 	mplan_cols = {row["name"] for row in connection.execute("PRAGMA table_info(cafeteria_menu_plans)")}
 	if "alt_menu_note" not in mplan_cols:
 		connection.execute("ALTER TABLE cafeteria_menu_plans ADD COLUMN alt_menu_note TEXT DEFAULT ''")
+	if "planned_portions" not in mplan_cols:
+		connection.execute("ALTER TABLE cafeteria_menu_plans ADD COLUMN planned_portions INTEGER NOT NULL DEFAULT 0")
 
 
 # ==============================================================================
@@ -1556,6 +1558,109 @@ def upsert_quick_dish_from_plan_item(
 		recipe_notes="Menü planından otomatik eklendi",
 		source="ai",
 	)
+
+
+def infer_dish_category_from_name(dish_name: str, meal_slot: str = "") -> str:
+	"""Yemek adı ve öğün bilgisinden Yemekler Bankası kategorisini tahmin eder."""
+	nf = _tr_fold(dish_name)
+	sf = _tr_fold(meal_slot)
+	if any(w in nf for w in ("corba", "tarhana", "ezogelin", "yayla", "mercimek corba", "brokoli corba", "domates corba")):
+		return "Çorba"
+	if any(w in nf for w in ("ayran", "komposto", "hosaf", "salgam", "meyve suyu", "limonata", "kefir", "sut ", " sut")):
+		return "İçecek"
+	if any(w in nf for w in ("salata", "cacik", "yogurt", "piyaz", "ezme", "haydari", "tursu", "coban", "mevsim", "kisir")):
+		return "Salata / Meze / Yoğurt"
+	if any(w in nf for w in ("pilav", "bulgur", "makarna", "spagetti", "eriste", "borek", "manti", "kuskus", "sehriye", "su boregi")):
+		return "Pilav / Makarna / Börek"
+	if any(w in nf for w in ("tatli", "sutlac", "revani", "baklava", "irmik", "puding", "asure", "kemalpasa", "sekerpare", "helva", "elma", "muz", "mandalina", "portakal", "uzum", "armut", "karpuz", "kavun", "cilek", "kiraz", "seftali", "erik", "meyve")):
+		return "Tatlı / Meyve"
+	if any(w in nf for w in ("ekmek", "lavas", "pide", "roll", "bazlama", "galeta")):
+		return "Ekmek / Diğer"
+	if any(w in sf for w in ("kahvalti", "sahur", "kusluk")) or any(w in nf for w in ("peynir", "zeytin", "recel", "bal", "omlet", "menemen", "haslanmis yumurta", "simit", "pogaca", "acma")):
+		return "Kahvaltılık"
+	return "Ana Yemek"
+
+
+def register_missing_dish_to_bank(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	item: dict[str, Any] | str,
+	*,
+	meal_slot: str = "",
+	is_ai_on: bool = False,
+	api_key: str = "",
+	model: str = "",
+) -> tuple[int, bool, bool]:
+	"""Menüye girilen yeni yemeği Yemekler Bankasında arar; yoksa kaydedip AI açıksa malzeme/besin bilgilerini otomatik doldurur.
+	Dönüş: (dish_id, yeni_olusturuldu_mu, ai_ile_dolduruldu_mu)
+	"""
+	if isinstance(item, dict):
+		nm = str(item.get("name") or "").strip()
+		hint_kcal = max(0.0, _safe_float(item.get("kcal"), 0.0))
+		hint_carb = max(0.0, _safe_float(item.get("carbs_g"), 0.0))
+		al_raw = str(item.get("allergen") or "")
+	else:
+		nm = str(item or "").strip()
+		hint_kcal, hint_carb, al_raw = 0.0, 0.0, ""
+	if not nm:
+		return 0, False, False
+
+	target_fold = _tr_fold(nm)
+	with connect_db_fn() as conn:
+		ensure_cafeteria_tables(conn)
+		ex = conn.execute("SELECT id, name FROM cafeteria_dishes").fetchall()
+		for r in ex:
+			if _tr_fold(r["name"]) == target_fold:
+				return int(r["id"]), False, False
+
+	cat = infer_dish_category_from_name(nm, meal_slot=meal_slot)
+	extra_als = [_normalize_allergen_label(a) for a in re.split(r"[,;/]+", al_raw) if _normalize_allergen_label(a)]
+
+	if is_ai_on and str(api_key or "").strip():
+		try:
+			ok_ai, res_ai, _used_m = gai.generate_dish_ingredients_and_nutrition_with_gemini(
+				api_key=api_key,
+				model=model,
+				dish_name=nm,
+				category=cat,
+				extra_notes=f"{meal_slot} menüsünden otomatik eklendi" if meal_slot else "",
+			)
+			if ok_ai and isinstance(res_ai, dict):
+				ings_ai = res_ai.get("ingredients") or []
+				port_g = max(20.0, _safe_float(res_ai.get("portion_g"), 250.0))
+				prot_g = max(0.0, _safe_float(res_ai.get("protein_g"), 0.0))
+				fat_g = max(0.0, _safe_float(res_ai.get("fat_g"), 0.0))
+				rec_n = str(res_ai.get("recipe_notes") or "Menü planından AI ile otomatik oluşturuldu").strip()
+				new_id = upsert_dish_with_ingredients(
+					connect_db_fn,
+					name=nm,
+					category=cat,
+					portion_g=port_g,
+					ingredients=ings_ai,
+					manual_kcal=hint_kcal,
+					manual_carbs_g=hint_carb,
+					protein_g=prot_g,
+					fat_g=fat_g,
+					extra_allergens=extra_als,
+					recipe_notes=rec_n,
+					source="ai",
+				)
+				return int(new_id), True, True
+		except Exception:
+			pass
+
+	new_id = upsert_dish_with_ingredients(
+		connect_db_fn,
+		name=nm,
+		category=cat,
+		portion_g=250.0,
+		ingredients=[],
+		manual_kcal=hint_kcal,
+		manual_carbs_g=hint_carb,
+		extra_allergens=extra_als,
+		recipe_notes="Menü planından otomatik eklendi",
+		source="manual",
+	)
+	return int(new_id), True, False
 
 
 def get_all_dishes(connect_db_fn: Callable[[], sqlite3.Connection]) -> list[dict[str, Any]]:
@@ -1933,6 +2038,26 @@ def recalculate_menu_plans_for_dish(
 	return updated
 
 
+def resolve_default_meal_portions(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	app_cfg: dict[str, Any] | None = None,
+) -> int:
+	"""Varsayılan günlük porsiyon / kişi sayısını ayarlardan veya aktif abone sayısından çözümler."""
+	if isinstance(app_cfg, dict):
+		raw_p = str(app_cfg.get("cafeteria_default_portions") or "").strip()
+		if raw_p.isdigit() and int(raw_p) > 0:
+			return int(raw_p)
+	else:
+		try:
+			with connect_db_fn() as conn:
+				r = conn.execute("SELECT value FROM app_settings WHERE key='cafeteria_default_portions'").fetchone()
+				if r and str(r[0] or "").strip().isdigit() and int(str(r[0]).strip()) > 0:
+					return int(str(r[0]).strip())
+		except Exception:
+			pass
+	return max(1, len(get_diners(connect_db_fn, active_only=True)))
+
+
 def upsert_menu_plan_slot(
 	connect_db_fn: Callable[[], sqlite3.Connection],
 	*,
@@ -1942,6 +2067,7 @@ def upsert_menu_plan_slot(
 	custom_items: list[dict[str, Any]] | None = None,
 	notes: str = "",
 	alt_menu_note: str | None = None,
+	planned_portions: int | None = None,
 	sync_to_diabetes: bool = False,
 ) -> dict[str, Any]:
 	"""Belirli tarih ve öğün slotuna yemek listesini kaydeder; boşsa slottaki kaydı ve bağlı diyabet kaydını temizler."""
@@ -1953,25 +2079,29 @@ def upsert_menu_plan_slot(
 
 	if not d_ids and not cust:
 		delete_menu_plan_slot(connect_db_fn, p_date, slot)
-		return {"plan_date": p_date, "meal_slot": slot, "total_kcal": 0.0, "total_carbs_g": 0.0, "allergens": [], "items": [], "alt_menu_note": ""}
+		return {"plan_date": p_date, "meal_slot": slot, "total_kcal": 0.0, "total_carbs_g": 0.0, "allergens": [], "items": [], "alt_menu_note": "", "planned_portions": 0}
 
 	with connect_db_fn() as conn:
 		ensure_cafeteria_tables(conn)
 		tot_kcal, tot_carb, allergens, diabetes_items = _compute_menu_slot_totals(conn, d_ids, cust)
+		ex_row = conn.execute(
+			"SELECT alt_menu_note, planned_portions FROM cafeteria_menu_plans WHERE plan_date=? AND meal_slot=?",
+			(p_date, slot),
+		).fetchone()
 		if alt_menu_note is None:
-			ex_row = conn.execute(
-				"SELECT alt_menu_note FROM cafeteria_menu_plans WHERE plan_date=? AND meal_slot=?",
-				(p_date, slot),
-			).fetchone()
 			eff_alt_note = str(ex_row["alt_menu_note"] or "").strip() if ex_row else ""
 		else:
 			eff_alt_note = str(alt_menu_note or "").strip()
+		if planned_portions is None:
+			eff_portions = max(0, int(ex_row["planned_portions"] or 0)) if ex_row else 0
+		else:
+			eff_portions = max(0, int(planned_portions))
 		now_iso = datetime.now().isoformat(timespec="minutes")
 		conn.execute(
 			"""INSERT INTO cafeteria_menu_plans(
 				year_month, plan_date, meal_slot, dish_ids_json, custom_items_json,
-				total_kcal, total_carbs_g, allergens_json, notes, alt_menu_note, synced_to_diabetes, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				total_kcal, total_carbs_g, allergens_json, notes, alt_menu_note, planned_portions, synced_to_diabetes, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(plan_date, meal_slot) DO UPDATE SET
 				year_month=excluded.year_month,
 				dish_ids_json=excluded.dish_ids_json,
@@ -1981,6 +2111,7 @@ def upsert_menu_plan_slot(
 				allergens_json=excluded.allergens_json,
 				notes=excluded.notes,
 				alt_menu_note=excluded.alt_menu_note,
+				planned_portions=excluded.planned_portions,
 				synced_to_diabetes=excluded.synced_to_diabetes,
 				updated_at=excluded.updated_at""",
 			(
@@ -1991,6 +2122,7 @@ def upsert_menu_plan_slot(
 				json.dumps(allergens, ensure_ascii=False),
 				str(notes or "").strip(),
 				eff_alt_note,
+				eff_portions,
 				1 if sync_to_diabetes else 0,
 				now_iso,
 			),
@@ -2013,6 +2145,7 @@ def upsert_menu_plan_slot(
 		"allergens": allergens,
 		"items": diabetes_items,
 		"alt_menu_note": eff_alt_note,
+		"planned_portions": eff_portions,
 	}
 
 
@@ -2080,6 +2213,7 @@ def get_menu_plans_for_month(connect_db_fn: Callable[[], sqlite3.Connection], ye
 		d["dish_names"] = dish_names
 		d["dish_details"] = dish_details
 		d["alt_menu_note"] = str(d.get("alt_menu_note") or "").strip()
+		d["planned_portions"] = max(0, int(d.get("planned_portions") or 0))
 		out[(str(d["plan_date"])[:10], str(d["meal_slot"]))] = d
 	return out
 
@@ -2193,6 +2327,7 @@ def copy_menu_plans(
 				custom_items=cust,
 				notes=str(src_rec.get("notes") or ""),
 				alt_menu_note=str(src_rec.get("alt_menu_note") or ""),
+				planned_portions=int(src_rec.get("planned_portions") or 0),
 				sync_to_diabetes=sync_to_diabetes,
 			)
 			copied += 1
@@ -2257,6 +2392,176 @@ def copy_month_menu_aligned(
 		"target_days": len(tgt_days),
 		"source_planned_days": len(planned_src_dates),
 	}
+
+
+def auto_plan_menu_from_dishes_bank(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	*,
+	year_month: str,
+	target_workdays: list[dict[str, Any]],
+	active_slots: list[str],
+	is_ai_on: bool = False,
+	api_key: str = "",
+	model: str = "",
+	planned_portions: int = 0,
+	sync_to_diabetes: bool = True,
+	custom_instruction: str = "",
+	kcal_band: tuple[float, float] = (0.0, 0.0),
+) -> dict[str, Any]:
+	"""Yemekler Bankasındaki yemekleri inceleyerek (Gemini AI aktifse AI ile, değilse akıllı dengeli rotasyonla)
+	seçili iş günleri için tek tıkla menü planlar ve doğrudan takvime kaydeder.
+	"""
+	if not target_workdays or not active_slots:
+		return {"ok": False, "error": "Planlanacak aktif iş günü veya öğün bulunamadı.", "saved_slots": 0}
+
+	dishes = get_all_dishes(connect_db_fn)
+	by_name: dict[str, int] = {_tr_fold(d["name"]): int(d["id"]) for d in dishes}
+	eff_p = max(0, int(planned_portions or 0))
+
+	if is_ai_on and str(api_key or "").strip():
+		bank_compact = [
+			{
+				"id": int(d["id"]),
+				"name": d["name"],
+				"category": d["category"],
+				"kcal": d["total_kcal"],
+				"carbs_g": d.get("carbs_g", 0.0),
+				"allergens": d.get("allergens") or [],
+			}
+			for d in dishes
+		]
+		band_hint = (
+			f"Öğün başına hedef enerji aralığı: {kcal_band[0]:g}-{kcal_band[1]:g} kcal. "
+			if (kcal_band and kcal_band[0] > 0 and kcal_band[1] > 0)
+			else ""
+		)
+		bank_rule = (
+			"ÖNCELİKLE Yemekler Bankasındaki mevcut yemekleri kullanarak dengeli bir menü (Çorba + Ana Yemek + Yardımcı/Pilav-Makarna + Salata/Yoğurt/Meyve/İçecek) oluştur; "
+			"aynı hafta içinde ana yemekleri tekrar etme. "
+			if bank_compact
+			else "Dengeli okul menüsü (Çorba + Ana Yemek + Yardımcı + Tamamlayıcı) oluştur. "
+		)
+		inst_full = (band_hint + bank_rule + str(custom_instruction or "").strip()).strip()
+		ok_gm, res_gm, used_gm = gai.generate_monthly_cafeteria_menu_with_gemini(
+			api_key=api_key,
+			model=model,
+			year_month=year_month,
+			workdays_list=[{"date": w["date_iso"], "weekday": w.get("weekday_name", "")} for w in target_workdays],
+			meal_slots=active_slots,
+			available_dishes=bank_compact,
+			custom_instruction=inst_full,
+		)
+		if ok_gm and isinstance(res_gm, dict) and res_gm.get("plans"):
+			saved_n = 0
+			new_bank_n = 0
+			valid_dates = {w["date_iso"] for w in target_workdays}
+			for item in res_gm["plans"]:
+				p_dt = str(item.get("plan_date") or "")[:10]
+				if p_dt not in valid_dates:
+					continue
+				sl_nm = str(item.get("meal_slot") or active_slots[0])
+				if sl_nm not in active_slots:
+					sl_nm = active_slots[0]
+				d_ids_p: list[int] = []
+				for raw_d in (item.get("dishes") or []):
+					d_name_s = str(raw_d.get("name") if isinstance(raw_d, dict) else raw_d or "").strip()
+					if not d_name_s:
+						continue
+					found_id = by_name.get(_tr_fold(d_name_s))
+					if found_id:
+						if found_id not in d_ids_p:
+							d_ids_p.append(found_id)
+					else:
+						new_id, created, _ = register_missing_dish_to_bank(
+							connect_db_fn,
+							raw_d if isinstance(raw_d, dict) else {"name": d_name_s},
+							meal_slot=sl_nm,
+							is_ai_on=False,
+						)
+						if new_id > 0:
+							by_name[_tr_fold(d_name_s)] = new_id
+							if new_id not in d_ids_p:
+								d_ids_p.append(new_id)
+							if created:
+								new_bank_n += 1
+				if d_ids_p:
+					upsert_menu_plan_slot(
+						connect_db_fn,
+						plan_date=p_dt,
+						meal_slot=sl_nm,
+						dish_ids=d_ids_p,
+						planned_portions=eff_p if eff_p > 0 else None,
+						sync_to_diabetes=sync_to_diabetes,
+					)
+					saved_n += 1
+			if saved_n > 0:
+				return {
+					"ok": True,
+					"mode": "ai",
+					"model": used_gm,
+					"saved_slots": saved_n,
+					"new_dishes": new_bank_n,
+				}
+			return {"ok": False, "error": "AI yanıtından geçerli gün eşleşmesi çıkarılamadı.", "saved_slots": 0}
+		if not dishes:
+			return {"ok": False, "error": str((res_gm or {}).get("error") or "AI menü oluşturamadı."), "saved_slots": 0}
+
+	# Yemekler Bankasından yerel dengeli rotasyon (AI kapalıyken veya çevrimdışı yedek olarak)
+	if not dishes:
+		return {
+			"ok": False,
+			"error": "Yemekler Bankasında kayıtlı yemek bulunamadı ve Gemini AI aktif değil. Lütfen Yemekler Bankasına yemek ekleyin veya Ayarlar'dan Gemini API anahtarını açın.",
+			"saved_slots": 0,
+		}
+
+	by_cat: dict[str, list[int]] = {}
+	for d in dishes:
+		by_cat.setdefault(str(d.get("category") or "Ana Yemek"), []).append(int(d["id"]))
+	all_ids = [int(d["id"]) for d in dishes]
+	saved_n = 0
+	step_i = 0
+	for w in target_workdays:
+		p_dt = w["date_iso"]
+		for sl in active_slots:
+			sf = _tr_fold(sl)
+			chosen: list[int] = []
+			if any(k in sf for k in ("kahvalti", "sahur")) and by_cat.get("Kahvaltılık"):
+				k_pool = by_cat["Kahvaltılık"]
+				for off in range(min(3, len(k_pool))):
+					did = k_pool[(step_i + off) % len(k_pool)]
+					if did not in chosen:
+						chosen.append(did)
+				if by_cat.get("İçecek"):
+					chosen.append(by_cat["İçecek"][step_i % len(by_cat["İçecek"])])
+			else:
+				for cat_key in ("Çorba", "Ana Yemek", "Pilav / Makarna / Börek"):
+					pool = by_cat.get(cat_key) or []
+					if pool:
+						did = pool[step_i % len(pool)]
+						if did not in chosen:
+							chosen.append(did)
+				side_pool = (by_cat.get("Salata / Meze / Yoğurt") or []) + (by_cat.get("Tatlı / Meyve") or []) + (by_cat.get("İçecek") or [])
+				if side_pool:
+					did_s = side_pool[step_i % len(side_pool)]
+					if did_s not in chosen:
+						chosen.append(did_s)
+			if not chosen and all_ids:
+				for off in range(min(3, len(all_ids))):
+					did = all_ids[(step_i + off) % len(all_ids)]
+					if did not in chosen:
+						chosen.append(did)
+			if chosen:
+				upsert_menu_plan_slot(
+					connect_db_fn,
+					plan_date=p_dt,
+					meal_slot=sl,
+					dish_ids=chosen,
+					planned_portions=eff_p if eff_p > 0 else None,
+					sync_to_diabetes=sync_to_diabetes,
+				)
+				saved_n += 1
+			step_i += 1
+	return {"ok": True, "mode": "bank_rotation", "model": "Yemekler Bankası Akıllı Rotasyon", "saved_slots": saved_n, "new_dishes": 0}
 
 
 def swap_menu_plan_days(
@@ -4499,45 +4804,36 @@ def build_allergy_kitchen_prep_docx(
 	return buf.getvalue()
 
 
-def build_menu_shopping_list(
-	connect_db_fn: Callable[[], sqlite3.Connection],
-	year_month: str,
+def _aggregate_ingredients_for_dates(
+	plans: dict[tuple[str, str], dict[str, Any]],
+	dishes_map: dict[int, dict[str, Any]],
+	prices: dict[str, dict[str, Any]],
+	target_dates: set[str],
 	*,
-	scope: str = "monthly",
-	week_index: int = 0,
-	diner_count: int | None = None,
-) -> dict[str, Any]:
-	"""Planlı menü × kişi sayısı formülüyle toplam malzeme ihtiyaç / satın alma sipariş listesi oluşturur."""
-	ym = str(year_month or date.today().strftime("%Y-%m"))[:7]
-	days_info = get_month_workdays_info(connect_db_fn, ym)
-	plans = get_menu_plans_for_month(connect_db_fn, ym)
-	dishes_map = {d["id"]: d for d in get_all_dishes(connect_db_fn)}
-	prices = _get_latest_purchase_prices_map(connect_db_fn)
-
-	if diner_count is None:
-		d_cnt = max(1, len(get_diners(connect_db_fn, active_only=True)))
-	else:
-		d_cnt = max(1, int(diner_count))
-
-	if scope == "weekly":
-		wks = _group_month_days_by_week(days_info)
-		safe_i = max(0, min(week_index, len(wks) - 1)) if wks else 0
-		target_dates = {d["date_iso"] for d in wks[safe_i]} if wks else set()
-	else:
-		target_dates = {d["date_iso"] for d in days_info if d.get("is_workday")}
-
+	default_portions: int,
+	use_slot_portions: bool = True,
+) -> tuple[list[dict[str, Any]], float, int, list[int]]:
 	agg: dict[tuple[str, str], dict[str, Any]] = {}
-	for (p_dt, _), rec in plans.items():
+	meals_cnt = 0
+	used_portions: list[int] = []
+	for (p_dt, _sl), rec in plans.items():
 		if p_dt not in target_dates:
 			continue
-		for did in (rec.get("dish_ids") or []):
+		dish_ids_slot = rec.get("dish_ids") or []
+		if not dish_ids_slot:
+			continue
+		slot_p = int(rec.get("planned_portions") or 0) if use_slot_portions else 0
+		eff_cnt = slot_p if slot_p > 0 else max(1, int(default_portions))
+		meals_cnt += 1
+		used_portions.append(eff_cnt)
+		for did in dish_ids_slot:
 			dish = dishes_map.get(int(did))
 			if not dish:
 				continue
 			for ing in (dish.get("ingredients") or []):
 				nm = str(ing.get("ingredient_name") or "").strip()
 				u = str(ing.get("unit") or "g").strip()
-				amt_tot = _safe_float(ing.get("amount"), 0.0) * d_cnt
+				amt_tot = _safe_float(ing.get("amount"), 0.0) * eff_cnt
 				if not nm or amt_tot <= 0:
 					continue
 				target_u = "kg" if _tr_fold(u) in {"g", "gr", "kg"} else ("litre" if _tr_fold(u) in {"ml", "l", "lt", "litre"} else u)
@@ -4547,12 +4843,13 @@ def build_menu_shopping_list(
 					target_u = u
 				k = (_tr_fold(nm), _tr_fold(target_u))
 				if k not in agg:
-					agg[k] = {"Malzeme / Ürün": nm, "Toplam Miktar": 0.0, "Birim": target_u}
+					agg[k] = {"Malzeme / Ürün": nm, "Toplam Miktar": 0.0, "Birim": target_u, "Öğün Kullanımı": 0}
 				agg[k]["Toplam Miktar"] += norm_amt
+				agg[k]["Öğün Kullanımı"] += 1
 
 	rows_out: list[dict[str, Any]] = []
 	est_total_tl = 0.0
-	for (_, _), item in sorted(agg.items(), key=lambda x: x[1]["Malzeme / Ürün"]):
+	for (_, _), item in sorted(agg.items(), key=lambda x: ui.tr_alpha_sort_key(x[1]["Malzeme / Ürün"])):
 		qty = round(float(item["Toplam Miktar"]), 2)
 		nf = _tr_fold(item["Malzeme / Ürün"])
 		p_rec = prices.get(nf)
@@ -4573,21 +4870,112 @@ def build_menu_shopping_list(
 			"Malzeme / Ürün": item["Malzeme / Ürün"],
 			"Toplam İhtiyaç": qty,
 			"Birim": item["Birim"],
+			"Kullanıldığı Öğün": int(item["Öğün Kullanımı"]),
 			"Son Fatura Birim Fiyatı (₺)": unit_p if unit_p > 0 else None,
 			"Tahmini Maliyet (₺)": line_est if line_est > 0 else None,
 		})
+	return rows_out, round(est_total_tl, 2), meals_cnt, used_portions
+
+
+def build_menu_shopping_list(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	year_month: str,
+	*,
+	scope: str = "monthly",
+	week_index: int = 0,
+	diner_count: int | None = None,
+	include_weekends: bool = False,
+	use_slot_portions: bool = True,
+) -> dict[str, Any]:
+	"""Planlı menü × öğün kişi sayısı formülüyle hem toplam hem hafta hafta ayrıştırılmış malzeme ihtiyaç listesi oluşturur."""
+	ym = str(year_month or date.today().strftime("%Y-%m"))[:7]
+	plans = get_menu_plans_for_month(connect_db_fn, ym)
+	has_wknd_plans = any(
+		date.fromisoformat(p_dt).weekday() >= 5
+		for (p_dt, _sl) in plans.keys()
+		if len(p_dt) == 10
+	)
+	days_info = get_month_workdays_info(connect_db_fn, ym, include_weekends=(include_weekends or has_wknd_plans))
+	dishes_map = {d["id"]: d for d in get_all_dishes(connect_db_fn)}
+	prices = _get_latest_purchase_prices_map(connect_db_fn)
+
+	if diner_count is None:
+		d_cnt = resolve_default_meal_portions(connect_db_fn)
+	else:
+		d_cnt = max(1, int(diner_count))
+
+	wks = _group_month_days_by_week(days_info)
+	m_name = TR_MONTH_NAMES.get(int(ym[5:7]), ym[5:7])
+	weeks_breakdown: list[dict[str, Any]] = []
+	for w_idx, w_days in enumerate(wks):
+		w_dates = {d["date_iso"] for d in w_days}
+		w_items, w_est, w_meals, w_ports = _aggregate_ingredients_for_dates(
+			plans,
+			dishes_map,
+			prices,
+			w_dates,
+			default_portions=d_cnt,
+			use_slot_portions=use_slot_portions,
+		)
+		if w_ports:
+			p_min, p_max = min(w_ports), max(w_ports)
+			p_lbl = f"{p_min} Kişilik" if p_min == p_max else f"{p_min}–{p_max} Kişilik"
+		else:
+			p_lbl = f"{d_cnt} Kişilik"
+		weeks_breakdown.append({
+			"week_index": w_idx,
+			"week_num": w_idx + 1,
+			"week_label": f"{w_idx + 1}. Hafta ({w_days[0]['day_num']:02d}–{w_days[-1]['day_num']:02d} {m_name})",
+			"start_date": w_days[0]["date_iso"],
+			"end_date": w_days[-1]["date_iso"],
+			"planned_meals_count": w_meals,
+			"portions_label": p_lbl,
+			"items": w_items,
+			"estimated_total_tl": w_est,
+		})
+
+	if scope == "weekly":
+		safe_i = max(0, min(week_index, len(wks) - 1)) if wks else 0
+		target_dates = {d["date_iso"] for d in wks[safe_i]} if wks else set()
+	else:
+		target_dates = {d["date_iso"] for d in days_info if d.get("is_workday")} | {p_dt for (p_dt, _s) in plans.keys()}
+
+	rows_out, est_total_tl, tot_meals, tot_ports = _aggregate_ingredients_for_dates(
+		plans,
+		dishes_map,
+		prices,
+		target_dates,
+		default_portions=d_cnt,
+		use_slot_portions=use_slot_portions,
+	)
+	if tot_ports:
+		t_min, t_max = min(tot_ports), max(tot_ports)
+		tot_p_lbl = f"{t_min} Kişilik" if t_min == t_max else f"{t_min}–{t_max} Kişilik"
+	else:
+		tot_p_lbl = f"{d_cnt} Kişilik"
+
 	return {
 		"diner_count": d_cnt,
+		"portions_label": tot_p_lbl,
+		"planned_meals_count": tot_meals,
 		"items": rows_out,
-		"estimated_total_tl": round(est_total_tl, 2),
+		"estimated_total_tl": est_total_tl,
+		"weeks": weeks_breakdown,
 	}
 
 
 def build_shopping_list_excel(shopping_data: dict[str, Any], year_month: str) -> bytes:
-	df = pd.DataFrame(shopping_data.get("items") or [{"Bilgi": "Seçili dönemde malzemeli yemek planı bulunamadı"}])
+	"""Hem Aylık Toplam hem de 1. Hafta, 2. Hafta... ayrı sipariş sayfaları içeren Excel çalışma kitabı üretir."""
+	df_all = pd.DataFrame(shopping_data.get("items") or [{"Bilgi": "Seçili dönemde malzemeli yemek planı bulunamadı"}])
 	buf = io.BytesIO()
 	with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-		df.to_excel(writer, sheet_name=f"Ihtiyac_{year_month}"[:31], index=False)
+		df_all.to_excel(writer, sheet_name=f"Aylik_Toplam_{year_month}"[:31], index=False)
+		for wk in (shopping_data.get("weeks") or []):
+			w_num = int(wk.get("week_num") or 1)
+			w_items = wk.get("items") or [{"Bilgi": f"{wk.get('week_label')}: Malzemeli planlı öğün bulunamadı"}]
+			df_wk = pd.DataFrame(w_items)
+			sh_nm = f"{w_num}_Hafta_{wk.get('start_date', '')[8:10]}_{wk.get('end_date', '')[8:10]}"[:31]
+			df_wk.to_excel(writer, sheet_name=sh_nm, index=False)
 	return buf.getvalue()
 
 
@@ -7771,7 +8159,7 @@ def _render_dish_editor_body(
 
 @ui.dialog("🍽️ Yemek Detayı, Malzeme & Besin Düzenleyici", width="large")
 def open_dish_editor_dialog(ctx_api: dict[str, Any], dish_id: int) -> None:
-	"""Tablodan adına tıklanan yemeğin tüm bilgilerini düzenlemek için açılan 5 bölümlü pop-up pencere."""
+	"""Tablodan adına tıklanan veya menüde sağ tıklanan yemeğin tüm bilgilerini düzenlemek için açılan pop-up pencere."""
 	dishes = get_all_dishes(ctx_api["connect_db"])
 	target = next((d for d in dishes if int(d["id"]) == int(dish_id)), None)
 	if not target:
@@ -8037,6 +8425,115 @@ def _render_meal_slot_manager_expander(
 							ui.warning(str(res_dl.get("error") or ""))
 
 
+def _render_menu_shopping_calculator_section(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	sel_ym: str,
+	*,
+	app_cfg: dict[str, Any] | None = None,
+	save_cfg_fn: Callable | None = None,
+	clear_caches_fn: Callable | None = None,
+	include_weekends: bool = False,
+	key_prefix: str = "caf_shop",
+) -> None:
+	"""Menüdeki yemek reçetelerini öğün kişi sayısıyla çarpan ve hafta hafta malzeme ihtiyaçlarını ayıran ortak panel."""
+	def_cnt = resolve_default_meal_portions(connect_db_fn, app_cfg)
+
+	def _sync_calc_portions() -> None:
+		val_p = max(1, int(ui.session_state.get(f"{key_prefix}_cnt") or def_cnt))
+		if callable(save_cfg_fn):
+			save_cfg_fn({"cafeteria_default_portions": str(val_p)})
+			if callable(clear_caches_fn):
+				clear_caches_fn()
+		ui.session_state["caf_def_portions_inp"] = val_p
+
+	hc1, hc2, hc3 = ui.columns([1.15, 1.45, 1.25], vertical_alignment="bottom")
+	with hc1:
+		sh_cnt = ui.number_input(
+			"👥 Varsayılan Kişi / Porsiyon Sayısı",
+			min_value=1,
+			step=5,
+			value=def_cnt,
+			key=f"{key_prefix}_cnt",
+			on_change=_sync_calc_portions,
+			help="Özel kişi sayısı girilmemiş öğünler bu sayıyla çarpılır; menüde öğün bazlı özel kişi sayısı girilenler kendi kişi sayısıyla çarpılır.",
+		)
+	with hc2:
+		use_slot_p = ui.checkbox(
+			"🎯 Öğün Bazlı Özel Kişi Sayılarını Kullan",
+			value=True,
+			key=f"{key_prefix}_use_slot_p",
+			help="Açıkken menüde belirli bir gün/öğün için farklı kişi sayısı yazılmışsa o öğün kendi kişi sayısıyla çarpılır.",
+		)
+	shop_res = build_menu_shopping_list(
+		connect_db_fn,
+		sel_ym,
+		scope="monthly",
+		diner_count=int(sh_cnt or def_cnt),
+		include_weekends=include_weekends,
+		use_slot_portions=bool(use_slot_p),
+	)
+	with hc3:
+		ui.download_button(
+			"📥 Tüm Haftalar Ayrı Sayfalı İndir (.xlsx)",
+			data=lambda: build_shopping_list_excel(shop_res, sel_ym),
+			file_name=f"Yemekhane_Haftalik_Malzeme_Ihtiyaci_{sel_ym}.xlsx",
+			mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+			type="primary",
+			use_container_width=True,
+			key=f"{key_prefix}_dl_all_xlsx",
+		)
+
+	wks_list = shop_res.get("weeks") or []
+	active_wks_cnt = sum(1 for w in wks_list if w.get("items"))
+
+	k1, k2, k3, k4 = ui.columns(4)
+	k1.metric("Porsiyon Çarpanı", str(shop_res.get("portions_label") or f"{shop_res['diner_count']} Kişilik"))
+	k2.metric("Planlı Öğün Sayısı", f"{shop_res.get('planned_meals_count', 0)} öğün")
+	k3.metric("Malzemeli Hafta", f"{active_wks_cnt} / {len(wks_list)} hafta")
+	k4.metric("Aylık Tahmini Maliyet", f"{shop_res['estimated_total_tl']:,.2f} ₺")
+
+	if not shop_res["items"]:
+		ui.info(
+			"Seçili ayın menüsünde henüz reçete malzemesi tanımlı yemek bulunamadı. "
+			"Haftalık Menü Planla sekmesinden yemek seçebilir veya yemeğe sağ tıklayıp **✏️ Yemeği Düzenle** penceresinden malzeme reçetesi çıkarabilirsiniz."
+		)
+		return
+
+	wk_tab_titles = [f"🗓️ {w['week_label']}" for w in wks_list] + [f"📊 Aylık Toplam ({_fmt_ym(sel_ym)})"]
+	wk_tabs = ui.tabs(wk_tab_titles, lazy=False)
+
+	for idx_w, wk_data in enumerate(wks_list):
+		with wk_tabs[idx_w]:
+			if wk_data["items"]:
+				wc1, wc2 = ui.columns([3.0, 1.2], vertical_alignment="center")
+				with wc1:
+					ui.caption(
+						f"📌 **{wk_data['week_label']}** · **{wk_data['planned_meals_count']} planlı öğün** · "
+						f"**{wk_data['portions_label']}** · Tahmini Haftalık Tutar: **{wk_data['estimated_total_tl']:,.2f} ₺**"
+					)
+				with wc2:
+					_wk_snap = dict(wk_data)
+					ui.download_button(
+						f"📥 {_wk_snap['week_num']}. Hafta Sipariş (.xlsx)",
+						data=lambda w=_wk_snap: build_shopping_list_excel({"items": w["items"], "weeks": []}, f"{sel_ym}_H{w['week_num']}"),
+						file_name=f"Malzeme_Ihtiyaci_{sel_ym}_{_wk_snap['week_num']}_Hafta.xlsx",
+						mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+						use_container_width=True,
+						key=f"{key_prefix}_dl_w{idx_w}",
+					)
+				ui.dataframe(pd.DataFrame(wk_data["items"]), hide_index=True, use_container_width=True)
+			else:
+				ui.caption(f"ℹ️ **{wk_data['week_label']}** için malzemeli yemek planı bulunmuyor.")
+
+	with wk_tabs[-1]:
+		ui.caption(
+			f"📊 **{_fmt_ym(sel_ym)} Aylık Birleştirilmiş Toplam İhtiyaç** · "
+			f"**{shop_res.get('planned_meals_count', 0)} öğün** · **{shop_res.get('portions_label')}** · "
+			f"Toplam Tahmini Maliyet: **{shop_res['estimated_total_tl']:,.2f} ₺**"
+		)
+		ui.dataframe(pd.DataFrame(shop_res["items"]), hide_index=True, use_container_width=True)
+
+
 def _render_tab_menu_planner(
 	ctx_api: dict[str, Any],
 	sel_ym: str,
@@ -8051,9 +8548,16 @@ def _render_tab_menu_planner(
 	is_on, api_key, model = ctx_api["_get_active_gemini_config"]()
 	mask_fn = ctx_api.get("mask_kvkk_value") or (lambda v, *_a, **_kw: str(v or ""))
 
+	if ui.session_state.get("caf_dish_toast"):
+		ui.success(ui.session_state.pop("caf_dish_toast"))
+	if ui.session_state.get("caf_autosave_notice"):
+		ui.info(ui.session_state.pop("caf_autosave_notice"))
+
 	dishes = get_all_dishes(connect_db_fn)
-	dish_lbl_to_id = {f"{d['name']} ({d['total_kcal']:g} kcal)": int(d["id"]) for d in dishes}
-	id_to_dish_lbl = {v: k for k, v in dish_lbl_to_id.items()}
+	id_to_dish_lbl = {int(d["id"]): f"{d['name']} ({d['total_kcal']:g} kcal)" for d in dishes}
+	dish_lbl_to_id = {v: k for k, v in id_to_dish_lbl.items()}
+	all_dish_ids = [int(d["id"]) for d in dishes]
+	default_portions = resolve_default_meal_portions(connect_db_fn, app_cfg)
 
 	sched = parse_service_schedule_from_cfg(app_cfg)
 	avail_slots = sched["available_slots"]
@@ -8242,11 +8746,89 @@ def _render_tab_menu_planner(
 		if plans.get((d["date_iso"], sl)) and plans[(d["date_iso"], sl)].get("dish_names")
 	)
 
+	def _on_default_portions_change() -> None:
+		new_def = max(1, int(ui.session_state.get("caf_def_portions_inp") or default_portions))
+		if callable(save_cfg_fn):
+			save_cfg_fn({"cafeteria_default_portions": str(new_def)})
+			if callable(ctx_api.get("clear_all_data_caches")):
+				ctx_api["clear_all_data_caches"]()
+		else:
+			with connect_db_fn() as conn:
+				conn.execute(
+					"INSERT INTO app_settings(key, value) VALUES('cafeteria_default_portions', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+					(str(new_def),),
+				)
+		ui.session_state["caf_shop_cnt"] = new_def
+		for (p_d, p_s), p_rec in plans.items():
+			if int(p_rec.get("planned_portions") or 0) == 0:
+				ui.session_state[f"caf_port_{p_d}_{p_s}"] = new_def
+
+	def _autosave_menu_slot(d_iso_cb: str, sl_cb: str) -> None:
+		raw_sel = ui.session_state.get(f"caf_ms_{d_iso_cb}_{sl_cb}") or []
+		chosen_ids: list[int] = []
+		for v in raw_sel:
+			if isinstance(v, int) or str(v).isdigit():
+				v_i = int(v)
+				if v_i not in chosen_ids:
+					chosen_ids.append(v_i)
+			elif v in dish_lbl_to_id and dish_lbl_to_id[v] not in chosen_ids:
+				chosen_ids.append(dish_lbl_to_id[v])
+
+		ex_raw = str(ui.session_state.get(f"caf_ex_{d_iso_cb}_{sl_cb}") or "").strip()
+		created_notices: list[str] = []
+		if ex_raw:
+			entries = parse_custom_dish_entries(ex_raw)
+			for ent in entries:
+				d_id_new, was_created, ai_filled = register_missing_dish_to_bank(
+					connect_db_fn,
+					ent,
+					meal_slot=sl_cb,
+					is_ai_on=is_on,
+					api_key=api_key,
+					model=model,
+				)
+				if d_id_new > 0 and d_id_new not in chosen_ids:
+					chosen_ids.append(d_id_new)
+				if was_created:
+					tag = "Gemini AI reçete/besin analiziyle" if ai_filled else "temel kayıt olarak"
+					created_notices.append(f"'{ent.get('name')}' ({tag})")
+			ui.session_state[f"caf_ex_{d_iso_cb}_{sl_cb}"] = ""
+			ui.session_state[f"caf_ms_{d_iso_cb}_{sl_cb}"] = list(chosen_ids)
+			if created_notices:
+				ui.session_state["caf_autosave_notice"] = (
+					"✨ Yemekler Bankasına eklendi ve menüye otomatik kaydedildi: " + ", ".join(created_notices)
+				)
+
+		cur_def_p = max(1, int(ui.session_state.get("caf_def_portions_inp") or default_portions))
+		raw_port = ui.session_state.get(f"caf_port_{d_iso_cb}_{sl_cb}")
+		port_i = max(1, int(raw_port)) if (raw_port is not None and str(raw_port).strip() != "") else cur_def_p
+		eff_port_save = 0 if port_i == cur_def_p else port_i
+		alt_val_s = ui.session_state.get(f"caf_alt_{d_iso_cb}_{sl_cb}")
+
+		upsert_menu_plan_slot(
+			connect_db_fn,
+			plan_date=d_iso_cb,
+			meal_slot=sl_cb,
+			dish_ids=chosen_ids,
+			custom_items=[],
+			alt_menu_note=str(alt_val_s).strip() if alt_val_s is not None else None,
+			planned_portions=eff_port_save,
+			sync_to_diabetes=auto_sync_diab,
+		)
+
+	def _open_dish_from_chip(dish_opt: Any) -> None:
+		d_id_target = int(dish_opt) if (isinstance(dish_opt, int) or str(dish_opt).isdigit()) else dish_lbl_to_id.get(str(dish_opt), 0)
+		if d_id_target > 0:
+			ui.session_state["caf_dlg_d_loaded_sig"] = None
+			open_dish_editor_dialog(ctx_api, d_id_target)
+
 	# --- 3. ODAKLI MİNİMALİST ÇALIŞMA MODLARI (SIFIR GECİKMELİ İSTEMCİ SEKMELERİ) ---
+	shop_tab_lbl = "🧺 Malzeme İhtiyaç Hesabı"
 	a4_studio_tab_lbl = "🖨️ A4 Çıktı & Canlı Önizleme"
 	mp_tabs = ui.tabs(
 		[
 			"✏️ Haftalık Menü Planla",
+			shop_tab_lbl,
 			a4_studio_tab_lbl,
 			"✨ AI, Şablon & Araçlar",
 		],
@@ -8254,10 +8836,10 @@ def _render_tab_menu_planner(
 	)
 
 	# =========================================================================
-	# ALT SEKME 1: HAFTALIK MENÜ PLANLA (YALIN & MİKRO ROZETLİ ÇALIŞMA MASASI)
+	# ALT SEKME 1: HAFTALIK MENÜ PLANLA (OTOMATİK KAYIT & SAĞ TIK DÜZENLEME)
 	# =========================================================================
 	with mp_tabs[0]:
-		bar_c1, bar_c2, bar_c3, bar_c4, bar_c5, bar_c6 = ui.columns([0.92, 1.75, 0.92, 1.18, 1.12, 1.12], vertical_alignment="center")
+		bar_c1, bar_c2, bar_c3, bar_c4, bar_c5, bar_c6, bar_c7 = ui.columns([0.92, 1.52, 0.92, 0.90, 1.25, 1.00, 0.92], vertical_alignment="bottom")
 		with bar_c1:
 			if ui.button(
 				"◀ Önceki Hafta",
@@ -8270,11 +8852,10 @@ def _render_tab_menu_planner(
 				ui.rerun()
 		with bar_c2:
 			picked_wk_lbl = ui.selectbox(
-				"Düzenlenecek Haftayı Seçin",
+				"🗓️ Düzenlenecek Haftayı Seçin",
 				wk_labels,
 				key="caf_menu_wk_pick",
 				placeholder="Düzenlenecek Haftayı Seçin",
-				label_visibility="collapsed",
 			)
 			wk_idx = wk_labels.index(picked_wk_lbl) if picked_wk_lbl in wk_labels else 0
 		with bar_c3:
@@ -8288,36 +8869,60 @@ def _render_tab_menu_planner(
 				ui.session_state["caf_menu_wk_pick"] = wk_labels[wk_idx + 1]
 				ui.rerun()
 		with bar_c4:
-			if ui.button("💾 Haftayı Kaydet", type="primary", use_container_width=True, key="caf_btn_save_wk_all"):
-				cnt_w = 0
-				for d in weeks[wk_idx]:
-					d_iso = d["date_iso"]
-					for sl in active_slots:
-						sel_lbls_w = ui.session_state.get(f"caf_ms_{d_iso}_{sl}") or []
-						ex_raw_w = ui.session_state.get(f"caf_ex_{d_iso}_{sl}") or ""
-						alt_raw_w = ui.session_state.get(f"caf_alt_{d_iso}_{sl}")
-						c_ids_w = [dish_lbl_to_id[lbl] for lbl in sel_lbls_w if lbl in dish_lbl_to_id]
-						c_cust_w = parse_custom_dish_entries(ex_raw_w)
-						if c_ids_w or c_cust_w or ((d_iso, sl) in plans):
-							upsert_menu_plan_slot(
-								connect_db_fn,
-								plan_date=d_iso,
-								meal_slot=sl,
-								dish_ids=c_ids_w,
-								custom_items=c_cust_w,
-								alt_menu_note=str(alt_raw_w).strip() if alt_raw_w is not None else None,
-								sync_to_diabetes=auto_sync_diab,
-							)
-							cnt_w += 1
-				ui.success(f"✅ Seçili haftada {cnt_w} öğün güncellendi.")
-				ui.rerun()
+			ui.number_input(
+				"👥 Kaç Kişilik",
+				min_value=1,
+				step=5,
+				value=default_portions,
+				key="caf_def_portions_inp",
+				on_change=_on_default_portions_change,
+				help="Varsayılan yemek porsiyon/kişi sayısı. Malzeme İhtiyaç Hesabı bu sayıya (veya öğün bazlı özel kişi sayısına) göre çarpar.",
+			)
 		with bar_c5:
-			if wk_idx > 0 and ui.button("📋 Önceki Haftayı Kopyala", type="secondary", use_container_width=True, key="caf_btn_copy_prev_wk"):
+			if ui.button(
+				"✨ AI Otomatik Planla",
+				type="primary",
+				use_container_width=True,
+				key="caf_btn_oneclick_ai_wk",
+				help="Yemekler Bankasındaki yemekleri inceleyerek seçili haftanın menüsünü tek tıkla dengeli biçimde oluşturur ve otomatik kaydeder.",
+			):
+				wk_workdays = [d for d in weeks[wk_idx] if d.get("is_workday")] or list(weeks[wk_idx])
+				cur_def_p = max(1, int(ui.session_state.get("caf_def_portions_inp") or default_portions))
+				with ui.spinner("Yemekler Bankası inceleniyor ve haftalık dengeli menü oluşturuluyor..."):
+					res_ap = auto_plan_menu_from_dishes_bank(
+						connect_db_fn,
+						year_month=sel_ym,
+						target_workdays=wk_workdays,
+						active_slots=active_slots,
+						is_ai_on=is_on,
+						api_key=api_key,
+						model=model,
+						planned_portions=0,
+						sync_to_diabetes=auto_sync_diab,
+						kcal_band=kcal_band_tuple,
+					)
+				if res_ap.get("ok"):
+					for d_clr in wk_workdays:
+						for sl_clr in active_slots:
+							ui.session_state.pop(f"caf_ms_{d_clr['date_iso']}_{sl_clr}", None)
+							ui.session_state.pop(f"caf_ex_{d_clr['date_iso']}_{sl_clr}", None)
+					extra_b = f" · +{res_ap['new_dishes']} yeni yemek bankaya eklendi" if res_ap.get("new_dishes") else ""
+					ui.session_state["caf_autosave_notice"] = (
+						f"✨ {wk_labels[wk_idx]} için {res_ap['saved_slots']} öğün ({res_ap['model']}) otomatik planlandı ({cur_def_p} kişilik){extra_b}."
+					)
+					ui.rerun()
+				else:
+					ui.error(str(res_ap.get("error") or "Otomatik planlama tamamlanamadı."))
+		with bar_c6:
+			if wk_idx > 0 and ui.button("📋 Önceki Haftadan", type="secondary", use_container_width=True, key="caf_btn_copy_prev_wk"):
 				pairs = [(s["date_iso"], t["date_iso"]) for s, t in zip(weeks[wk_idx - 1], weeks[wk_idx])]
 				c_cnt = copy_menu_plans(connect_db_fn, date_pairs=pairs, meal_slots=active_slots, overwrite=True, sync_to_diabetes=auto_sync_diab)
+				for _s_d, t_d in pairs:
+					for sl_clr in active_slots:
+						ui.session_state.pop(f"caf_ms_{t_d}_{sl_clr}", None)
 				ui.success(f"✅ {c_cnt} öğün önceki haftadan kopyalandı.")
 				ui.rerun()
-			elif wk_idx == 0 and ui.button("📆 Geçen Aydan Kopyala", type="secondary", use_container_width=True, key="caf_btn_copy_prev_mo"):
+			elif wk_idx == 0 and ui.button("📆 Geçen Aydan", type="secondary", use_container_width=True, key="caf_btn_copy_prev_mo"):
 				yy_i, mm_i = int(sel_ym[:4]), int(sel_ym[5:7])
 				pm_y, pm_m = (yy_i - 1, 12) if mm_i == 1 else (yy_i, mm_i - 1)
 				res_pm_cp = copy_month_menu_aligned(
@@ -8331,10 +8936,15 @@ def _render_tab_menu_planner(
 				)
 				ui.success(f"✅ Geçen aydan hafta günü hizalı {res_pm_cp['copied']} öğün bu aya dağıtıldı.")
 				ui.rerun()
-		with bar_c6:
-			if ui.button("🖨️ A4 Önizle & Çıktı", type="secondary", use_container_width=True, key="caf_btn_jump_a4_studio"):
+		with bar_c7:
+			if ui.button("🖨️ A4 Çıktı", type="secondary", use_container_width=True, key="caf_btn_jump_a4_studio"):
 				ui.session_state["_force_tab_label"] = a4_studio_tab_lbl
 				ui.rerun()
+
+		ui.caption(
+			"⚡ **Otomatik Kayıt Aktif:** Seçtiğiniz yemekler, kişi sayıları ve yeni eklediğiniz yemekler başka bir yere tıkladığınızda anında kaydedilir. "
+			"Seçili bir yemeğin üzerine **sağ tıklayarak (`✏️ Yemeği Düzenle`)** Yemekler Bankası düzenleme penceresini açabilirsiniz."
+		)
 
 		diab_stus = get_diabetic_students_for_menu(connect_db_fn)
 		icr_vals = [float(s["icr_lunch"]) for s in diab_stus if _safe_float(s.get("icr_lunch"), 0.0) > 0]
@@ -8385,13 +8995,13 @@ def _render_tab_menu_planner(
 						for sl_c in active_slots:
 							ui.session_state.pop(f"caf_ms_{d_iso}_{sl_c}", None)
 							ui.session_state.pop(f"caf_ex_{d_iso}_{sl_c}", None)
+							ui.session_state.pop(f"caf_port_{d_iso}_{sl_c}", None)
 							ui.session_state.pop(f"caf_alt_{d_iso}_{sl_c}", None)
 						ui.rerun()
 
 				for sl in active_slots:
 					rec = plans.get((d_iso, sl))
-					cur_ids = rec.get("dish_ids") or [] if rec else []
-					cur_lbls = [id_to_dish_lbl[int(x)] for x in cur_ids if int(x) in id_to_dish_lbl]
+					cur_ids = [int(x) for x in (rec.get("dish_ids") or []) if int(x) in id_to_dish_lbl] if rec else []
 					if rec:
 						cust_parts = []
 						for c in (rec.get("custom_items") or []):
@@ -8408,39 +9018,50 @@ def _render_tab_menu_planner(
 					else:
 						cur_cust_str = ""
 
+					slot_saved_p = int(rec.get("planned_portions") or 0) if rec else 0
+					eff_slot_port = slot_saved_p if slot_saved_p > 0 else default_portions
+
+					# DB tek doğruluk kaynağıdır: seçim ve kişi sayısını her çizimde DB ile senkron tut
+					ui.session_state[f"caf_ms_{d_iso}_{sl}"] = list(cur_ids)
+					ui.session_state[f"caf_ex_{d_iso}_{sl}"] = cur_cust_str
+					ui.session_state[f"caf_port_{d_iso}_{sl}"] = eff_slot_port
+
 					sl_tm_hint = f" ({sched['meal_times'][sl]})" if sched["meal_times"].get(sl) else ""
 					sc1, sc2, sc3 = ui.columns([2.45, 1.35, 0.65], vertical_alignment="bottom")
 					with sc1:
-						sel_dish_lbls = ui.multiselect(
+						ui.multiselect(
 							f"🍽️ {sl}{sl_tm_hint}",
-							list(dish_lbl_to_id.keys()),
-							default=cur_lbls,
-							placeholder="Yemek seçin veya arayın...",
+							all_dish_ids,
+							default=cur_ids,
+							format_func=lambda did: id_to_dish_lbl.get(int(did), str(did)),
+							placeholder="Yemek seçin... (Seçili yemeğe sağ tık → Düzenle)",
 							key=f"caf_ms_{d_iso}_{sl}",
+							on_change=_autosave_menu_slot,
+							args=(d_iso, sl),
+							on_chip_context=_open_dish_from_chip,
+							chip_context_label="✏️ Yemeği Düzenle",
 						)
 					with sc2:
-						extra_free = ui.text_input(
-							f"+ Ek Kalem ({sl})",
+						ui.text_input(
+							f"+ Yeni Yemek / Ek Kalem ({sl})",
 							value=cur_cust_str,
-							placeholder="Örn: Ayran [75 kcal], Tam Buğday Ekmek",
+							placeholder="Bankada olmayan yemeği yazıp çıkın (AI ile eklenir)...",
 							key=f"caf_ex_{d_iso}_{sl}",
+							on_change=_autosave_menu_slot,
+							args=(d_iso, sl),
+							help="Buraya yazdığınız yeni yemek otomatik olarak Yemekler Bankasına kaydedilir ve Gemini AI açıksa malzeme/kalori bilgileri doldurulur.",
 						)
 					with sc3:
-						if ui.button("💾 Kaydet", key=f"caf_save_slot_{d_iso}_{sl}", use_container_width=True):
-							chosen_ids = [dish_lbl_to_id[lbl] for lbl in sel_dish_lbls if lbl in dish_lbl_to_id]
-							cust_list = parse_custom_dish_entries(extra_free)
-							alt_val_s = ui.session_state.get(f"caf_alt_{d_iso}_{sl}")
-							upsert_menu_plan_slot(
-								connect_db_fn,
-								plan_date=d_iso,
-								meal_slot=sl,
-								dish_ids=chosen_ids,
-								custom_items=cust_list,
-								alt_menu_note=str(alt_val_s).strip() if alt_val_s is not None else None,
-								sync_to_diabetes=auto_sync_diab,
-							)
-							ui.success(f"{d_iso} ({sl}) kaydedildi.")
-							ui.rerun()
+						ui.number_input(
+							"👥 Kişi Sayısı",
+							min_value=1,
+							step=5,
+							value=eff_slot_port,
+							key=f"caf_port_{d_iso}_{sl}",
+							on_change=_autosave_menu_slot,
+							args=(d_iso, sl),
+							help="Bu öğünün kaç kişilik çıkacağı (Malzeme İhtiyaç Hesabında reçete miktarları bu sayıyla çarpılır).",
+						)
 
 					if rec and rec.get("dish_names"):
 						kv = _safe_float(rec.get("total_kcal"), 0.0)
@@ -8462,9 +9083,10 @@ def _render_tab_menu_planner(
 							else:
 								row_badges.append(f"<span style='{mp_tag}color:#047857;background:rgba(209,250,229,0.5);border-color:rgba(16,185,129,0.4);'>🟢 MEB Bandında</span>")
 
+						row_badges.append(f"<span style='{mp_tag}color:#0f766e;background:rgba(204,251,241,0.45);'>👥 {eff_slot_port} Kişilik</span>")
 						sl_cost = sum(cost_map.get(int(did), 0.0) for did in (rec.get("dish_ids") or []))
 						if sl_cost > 0:
-							row_badges.append(f"<span style='{mp_tag}'>💰 ~{sl_cost:.2f} ₺</span>")
+							row_badges.append(f"<span style='{mp_tag}'>💰 ~{sl_cost:.2f} ₺/tabak (~{sl_cost * eff_slot_port:,.0f} ₺)</span>")
 
 						if als:
 							al_esc = html.escape(", ".join(als))
@@ -8493,28 +9115,15 @@ def _render_tab_menu_planner(
 						)
 
 						if hits or rec.get("alt_menu_note"):
-							alt_c1, alt_c2 = ui.columns([3.5, 0.8], vertical_alignment="bottom")
-							with alt_c1:
-								alt_inp = ui.text_input(
-									f"🥗 Alerji / Çölyak İkame Tepsi Notu ({sl})",
-									value=str(rec.get("alt_menu_note") or ""),
-									placeholder="Örn: Çölyaklı öğrenciler için Karabuğday Pilavı + Izgara Tavuk",
-									key=f"caf_alt_{d_iso}_{sl}",
-								)
-							with alt_c2:
-								if ui.button("🥗 İkame Kaydet", key=f"caf_save_alt_{d_iso}_{sl}", use_container_width=True):
-									upsert_menu_plan_slot(
-										connect_db_fn,
-										plan_date=d_iso,
-										meal_slot=sl,
-										dish_ids=rec.get("dish_ids") or [],
-										custom_items=rec.get("custom_items") or [],
-										notes=str(rec.get("notes") or ""),
-										alt_menu_note=alt_inp,
-										sync_to_diabetes=auto_sync_diab,
-									)
-									ui.success("İkame tepsi notu kaydedildi.")
-									ui.rerun()
+							ui.session_state[f"caf_alt_{d_iso}_{sl}"] = str(rec.get("alt_menu_note") or "")
+							ui.text_input(
+								f"🥗 Alerji / Çölyak İkame Tepsi Notu ({sl})",
+								value=str(rec.get("alt_menu_note") or ""),
+								placeholder="Örn: Çölyaklı öğrenciler için Karabuğday Pilavı + Izgara Tavuk (otomatik kaydedilir)",
+								key=f"caf_alt_{d_iso}_{sl}",
+								on_change=_autosave_menu_slot,
+								args=(d_iso, sl),
+							)
 
 		# Alt Hafta Gezgini
 		bnav_l, bnav_c, bnav_r = ui.columns([1.05, 2.3, 1.05], vertical_alignment="center")
@@ -8548,9 +9157,23 @@ def _render_tab_menu_planner(
 				ui.rerun()
 
 	# =========================================================================
-	# ALT SEKME 2: A4 ÇIKTI & CANLI ÖNİZLEME STÜDYOSU (SOL AYAR + SAĞ KAĞIT)
+	# ALT SEKME 2: HAFTA HAFTA MALZEME İHTİYAÇ & SİPARİŞ HESAPLAYICI
 	# =========================================================================
 	with mp_tabs[1]:
+		_render_menu_shopping_calculator_section(
+			connect_db_fn,
+			sel_ym,
+			app_cfg=app_cfg,
+			save_cfg_fn=save_cfg_fn,
+			clear_caches_fn=ctx_api.get("clear_all_data_caches"),
+			include_weekends=inc_wknd,
+			key_prefix="caf_mp_shop",
+		)
+
+	# =========================================================================
+	# ALT SEKME 3: A4 ÇIKTI & CANLI ÖNİZLEME STÜDYOSU (SOL AYAR + SAĞ KAĞIT)
+	# =========================================================================
+	with mp_tabs[2]:
 		st_left, st_right = ui.columns([1.06, 2.14], vertical_alignment="top")
 		with st_left:
 			with ui.container(border=True):
@@ -8703,9 +9326,9 @@ def _render_tab_menu_planner(
 			ui.components.v1.html(a4_html, height=730, scrolling=True)
 
 	# =========================================================================
-	# ALT SEKME 3: AKILLI ARAÇLAR, ŞABLONLAR, DENETÇİ & ÖĞÜN YÖNETİMİ
+	# ALT SEKME 4: AKILLI ARAÇLAR, ŞABLONLAR, DENETÇİ & ÖĞÜN YÖNETİMİ
 	# =========================================================================
-	with mp_tabs[2]:
+	with mp_tabs[3]:
 		# Kart 1: AI Tasarımcı & Dosya / Excel İçe Aktarma
 		with ui.container(border=True):
 			ui.markdown("##### 🤖 Otomatik Menü Oluşturma & Dosyadan / Excel'den İçe Aktarma")
@@ -8878,9 +9501,11 @@ def _render_tab_menu_planner(
 								if found_id:
 									d_ids_p.append(found_id)
 								elif save_new_bank:
-									new_id = upsert_quick_dish_from_plan_item(
+									new_id, _cr, _ai = register_missing_dish_to_bank(
 										connect_db_fn,
 										{"name": dnm_s, "kcal": k_c, "carbs_g": c_c, "allergen": al_c},
+										meal_slot=sl_nm,
+										is_ai_on=False,
 									)
 									if new_id:
 										by_name[_tr_fold(dnm_s)] = new_id
@@ -10544,32 +11169,17 @@ def _render_tab_purchases_and_expenses(ctx_api: dict[str, Any], sel_ym: str, app
 	# Tek Pencerede Kutucuktan Seçilebilir İstatistik Paneli
 	_render_purchase_statistics_section(connect_db_fn, sel_ym, school_meta=app_cfg)
 
-	# Menüye Göre Satın Alma İhtiyaç Listesi
+	# Menüye Göre Hafta Hafta Satın Alma / Malzeme İhtiyaç Listesi
 	ui.markdown("---")
-	with ui.expander("🧺 Planlı Menüye Göre Otomatik Market / Malzeme İhtiyaç Listesi Hesaplayıcı", expanded=False):
-		sh1, sh2 = ui.columns(2)
-		sh_scope = sh1.radio("İhtiyaç Kapsamı", ["Tüm Ay Menüsü", "1. Hafta Menüsü"], horizontal=True, key="caf_shop_scope")
-		cur_diners_cnt = max(1, len(get_diners(connect_db_fn, active_only=True)))
-		sh_cnt = sh2.number_input("Hesaplanacak Günlük Kişi / Porsiyon Sayısı", min_value=1, step=5, value=cur_diners_cnt, key="caf_shop_cnt")
-		shop_res = build_menu_shopping_list(
+	with ui.expander("🧺 Planlı Menüye Göre Hafta Hafta Malzeme İhtiyaç & Sipariş Hesaplayıcı", expanded=False):
+		_render_menu_shopping_calculator_section(
 			connect_db_fn,
 			sel_ym,
-			scope="weekly" if "Hafta" in sh_scope else "monthly",
-			week_index=0,
-			diner_count=int(sh_cnt),
+			app_cfg=app_cfg,
+			save_cfg_fn=ctx_api.get("save_app_settings"),
+			clear_caches_fn=ctx_api.get("clear_all_data_caches"),
+			key_prefix="caf_purch_shop",
 		)
-		if shop_res["items"]:
-			ui.metric(f"{shop_res['diner_count']} Kişilik Tahmini Malzeme Maliyeti", f"{shop_res['estimated_total_tl']:,.2f} ₺")
-			ui.dataframe(pd.DataFrame(shop_res["items"]), hide_index=True, use_container_width=True)
-			ui.download_button(
-				"📥 İhtiyaç / Sipariş Listesini İndir (.xlsx)",
-				data=lambda: build_shopping_list_excel(shop_res, sel_ym),
-				file_name=f"Yemekhane_Ihtiyac_Listesi_{sel_ym}.xlsx",
-				mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-				key="caf_dl_shop_xlsx",
-			)
-		else:
-			ui.caption("Seçili dönem menüsünde malzemeli kayıtlı yemek bulunamadı.")
 
 	if purchases:
 		with ui.expander(f"🗑️ Fatura Kaydı Sil ({len(purchases)} fatura)"):
