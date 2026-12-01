@@ -1594,6 +1594,17 @@ def _fill_docx_simple_table(doc: Any, headers: list[str], rows: list[list[str]],
 			rr.font.size = Pt(8.5)
 
 
+def _add_dorm_report_footer(doc: Any, Pt: Any, RGBColor: Any) -> None:
+	footer_txt = ui.CLINICAL_SUPPORT_NOTICES.get("report_footer", "")
+	if not footer_txt:
+		return
+	p_ft = doc.add_paragraph()
+	p_ft.paragraph_format.space_before = Pt(8)
+	r_ft = p_ft.add_run(footer_txt)
+	r_ft.font.size = Pt(7.5)
+	r_ft.font.color.rgb = RGBColor(100, 116, 139)
+
+
 def build_night_emergency_room_cards_docx(
 	connect_db_fn: Callable[[], sqlite3.Connection],
 	*,
@@ -1625,6 +1636,7 @@ def build_night_emergency_room_cards_docx(
 		_fill_docx_simple_table(doc, headers, rows, Pt, RGBColor)
 	p_f = doc.add_paragraph("\nNot: Bu belge KVKK kapsamında yalnızca nöbetçi belletmen öğretmen ve yurt idaresinin gece acil müdahale güvenliği içindir; panoya asılmaz, nöbet dosyasında muhafaza edilir.")
 	p_f.runs[0].font.size = Pt(8.0)
+	_add_dorm_report_footer(doc, Pt, RGBColor)
 	buf = io.BytesIO()
 	doc.save(buf)
 	return buf.getvalue()
@@ -1670,6 +1682,7 @@ def build_rest_and_exemption_list_docx(
 			for r in rows_db
 		]
 		_fill_docx_simple_table(doc, headers, rows, Pt, RGBColor)
+	_add_dorm_report_footer(doc, Pt, RGBColor)
 	buf = io.BytesIO()
 	doc.save(buf)
 	return buf.getvalue()
@@ -1715,6 +1728,7 @@ def build_emergency_transfer_docx(
 		doc.add_paragraph(
 			f"\nRefakatçi Görevli: {row['escort_staff_name']}          Nöbetçi Revir / İdare: {nurse_name or '........................'}\nİmza:                                                                    İmza:"
 		)
+	_add_dorm_report_footer(doc, Pt, RGBColor)
 	buf = io.BytesIO()
 	doc.save(buf)
 	return buf.getvalue()
@@ -1750,6 +1764,7 @@ def build_shift_handover_docx(
 			RGBColor,
 		)
 		doc.add_paragraph(f"\nDevreden: {row['from_staff']} (İmza)                    Devralan: {row['to_staff']} (İmza)")
+	_add_dorm_report_footer(doc, Pt, RGBColor)
 	buf = io.BytesIO()
 	doc.save(buf)
 	return buf.getvalue()
@@ -1788,6 +1803,7 @@ def build_tournament_kit_docx(
 			RGBColor,
 		)
 		doc.add_paragraph(f"\nTeslim Eden Revir Sorumlusu: {nurse_name or '..................'}          Teslim Alan: {row['coach_or_teacher']}")
+	_add_dorm_report_footer(doc, Pt, RGBColor)
 	buf = io.BytesIO()
 	doc.save(buf)
 	return buf.getvalue()
@@ -1817,6 +1833,7 @@ def build_meb_dorm_inspection_docx(
 	doc.add_paragraph(
 		f"\nRevir Sorumlusu: {nurse_name or '........................'}                    Pansiyon Md. Yrd. / Okul Müdürü: {principal_name or '........................'}"
 	)
+	_add_dorm_report_footer(doc, Pt, RGBColor)
 	buf = io.BytesIO()
 	doc.save(buf)
 	return buf.getvalue()

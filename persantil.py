@@ -142,7 +142,14 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.54.0"
+_DEFAULT_APP_VERSION = "1.55.0"
+
+CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
+
+
+def render_clinical_support_notice(key: str, *, sidebar_compact: bool = False) -> None:
+	"""Merkezi klinik karar destek (tavsiye) bildirim şeridini ekrana basar."""
+	ui.render_clinical_support_notice(key, sidebar_compact=sidebar_compact)
 
 
 def _load_app_version() -> str:
@@ -435,6 +442,8 @@ def build_app_css(font_css: str, font_url: str, base_fsize: str, pad_top: str, t
 	.revir-sidebar {{ background: var(--sidebar-bg); border-right: 1px solid var(--line); }}
 	.revir-sidebar * {{ color: var(--text-main); }}
 	.revir-sidebar .revir-caption {{ color: var(--text-muted) !important; }}
+	.revir-sidebar .revir-clinical-notice .revir-cn-title {{ color: var(--teal) !important; }}
+	.revir-sidebar .revir-clinical-notice .revir-cn-body {{ color: var(--text-muted) !important; }}
 	.revir-sidebar .revir-nav-item.active {{ color: #ffffff !important; }}
 	.revir-metric {{
 		background: var(--card-bg);
@@ -6124,7 +6133,10 @@ def build_vaccination_card_docx(student_id: int) -> bytes:
 	p_foot = doc.add_paragraph()
 	p_foot.alignment = WD_ALIGN_PARAGRAPH.CENTER
 	p_foot.paragraph_format.space_before = Pt(10)
-	r_foot = p_foot.add_run("Bu belge T.C. Sağlık Bakanlığı Çocukluk Çağı Aşı Takvimi ve okul revir kayıtları doğrultusunda düzenlenmiştir.")
+	r_foot = p_foot.add_run(
+		"Bu belge T.C. Sağlık Bakanlığı Çocukluk Çağı Aşı Takvimi ve okul revir kayıtları doğrultusunda düzenlenmiştir.\n"
+		+ CLINICAL_SUPPORT_NOTICES["report_footer"]
+	)
 	r_foot.font.name = "Calibri"
 	r_foot.font.size = Pt(8)
 	r_foot.font.color.rgb = RGBColor(148, 163, 184)
@@ -12433,6 +12445,7 @@ def render_gemini_growth_ai_panel(enriched_records: pd.DataFrame, person: dict |
 				ui.info(f"**📌 Kanal Durumu:** {d.get('channel_status', '—')}\n\n**🩺 Klinik Analiz:** {d.get('clinical_summary', '—')}\n\n**📋 İzlem Önerisi:** {d.get('recommendations', '—')}")
 				if letter:
 					ui.text_area("📨 Veli Bilgilendirme / Yönlendirme Mektubu Taslağı", value=letter, height=110, key=letter_key)
+				render_clinical_support_notice("ai_ocr")
 
 
 def render_gemini_nanda_ai_bar(person_id: int, prefix: str, compiled_facts: str, k_diag: str, k_facts: str, k_goals: str, k_interv: str, k_mon: str, k_esc: str) -> None:
@@ -12467,6 +12480,7 @@ def render_gemini_nanda_ai_bar(person_id: int, prefix: str, compiled_facts: str,
 					ui.success(f"✅ NANDA-I bakım planı Gemini AI ({used_m}) tarafından oluşturuldu ve aşağıdaki form alanlarına aktarıldı!")
 				else:
 					ui.error(f"Gemini AI hatası: {parsed.get('error', 'Yanıt alınamadı')}")
+		render_clinical_support_notice("ai_ocr")
 
 
 def render_gemini_visit_triage_assistant(
@@ -12551,6 +12565,7 @@ def render_gemini_visit_triage_assistant(
 				)
 				if g_msg:
 					ui.text_area("📲 Veli Bilgilendirme Mesajı Taslağı (Kopyalamaya Hazır)", value=g_msg, height=90, key=gmsg_key)
+				render_clinical_support_notice("ai_ocr")
 				ap_c1, ap_c2 = ui.columns([1.8, 1])
 				with ap_c1:
 					if ui.button("✅ Resmi Klinik Notları Forma Uygula", key=f"btn_apply_gai_triage_{key_prefix}_{pid}", type="primary", use_container_width=True):
@@ -12618,6 +12633,7 @@ def render_gemini_medication_safety_shield(
 				ui.warning(msg)
 			else:
 				ui.success(msg)
+			render_clinical_support_notice("ai_ocr")
 
 
 def _apply_local_person_placeholder(text: str, full_name: str) -> str:
@@ -12642,6 +12658,7 @@ def _render_ai_editable_draft_card(
 ) -> None:
 	"""Düzenlenebilir AI metin alanı ve tek tık Word (.docx) indirme bileşeni."""
 	edited = ui.text_area(title, value=text_value, height=height, key=text_key)
+	render_clinical_support_notice("ai_ocr")
 	dl_txt = str(edited or text_value or "").strip()
 	if dl_txt:
 		ui.download_button(
@@ -13109,6 +13126,7 @@ def render_gemini_adult_health_ai_panel(person: sqlite3.Row) -> None:
 				ad = saved["data"]
 				ui.markdown(f"###### 🤖 Periyodik İşyeri / Yetişkin Sağlık Özeti <small>({saved.get('model')})</small>", unsafe_allow_html=True)
 				ui.info(f"**🩺 Genel Risk Özeti:** {ad.get('risk_summary', '—')}\n\n**🏫 Kurum İçi Ergonomi & Yaşam Önerileri:** {ad.get('workplace_health_tips', '—')}\n\n**🏥 Hekim Yönlendirme Notu:** {ad.get('physician_referral_note', '—')}")
+				render_clinical_support_notice("ai_ocr")
 
 
 def _apply_ai_column_mapping_to_df(df_in: pd.DataFrame, ai_spec: dict[str, Any], fallback_class: str = "") -> list[dict[str, Any]]:
@@ -13316,6 +13334,7 @@ def render_gemini_overview_command_center(s_date: str, e_date: str) -> None:
 						ui.dataframe(disp_df, use_container_width=True, hide_index=True)
 					with ui.expander("Üretilen SQLite SELECT Sorgusunu Gör", expanded=False):
 						ui.code(nlq_res.get("sql", ""), language="sql")
+					render_clinical_support_notice("ai_ocr")
 
 		with tab_epi:
 			ui.caption("Son 14 gündeki anonim revir başvurularını sınıf, tarih, şikayet ve ateş/vital kümelerine göre epidemiyolojik olarak değerlendirir.")
@@ -13362,6 +13381,7 @@ def render_gemini_overview_command_center(s_date: str, e_date: str) -> None:
 			if isinstance(epi_res, dict):
 				if epi_res.get("ok"):
 					ui.markdown(epi_res.get("text", ""))
+					render_clinical_support_notice("ai_ocr")
 				else:
 					ui.error(f"Gemini AI hatası: {epi_res.get('text')}")
 
@@ -15822,6 +15842,7 @@ def _render_dossier_tab_measurements(person: sqlite3.Row, person_id: int) -> Non
 		disabled=["Antropometrik Parametre", "50. Persentil (Medyan)", "Normal Referans Bandı (-2 ile +2 SDS)", "Z-Skoru (SDS)", "Persentil (%)", "Persentil Dilimi", "Klinik Değerlendirme"],
 		key=f"dossier_clinical_editor_{person_id}_{active_meas_id}",
 	)
+	render_clinical_support_notice("percentile")
 
 	if not edited_clinical_df.empty:
 		param_map_raw = {str(r["Antropometrik Parametre"]): r["Ölçülen Değer"] for _, r in edited_clinical_df.iterrows()}
@@ -15948,6 +15969,7 @@ def _render_dossier_tab_vitals(person: sqlite3.Row, person_id: int) -> None:
 
 			v_notes = ui.text_input("Ek Not / Açıklama", placeholder="Örn: Dinlenmiş vaziyette ölçüldü", key=f"dossier_vr_not_{person_id}")
 			save_vr = ui.form_submit_button("💾 Vital Bulguyu Bu Kişiye Kaydet", type="primary", use_container_width=True)
+		render_clinical_support_notice("vitals")
 
 		if save_vr:
 			v_temp = normalize_temperature(v_temp_raw)
@@ -16031,6 +16053,7 @@ def _render_dossier_tab_labs(person: sqlite3.Row, person_id: int) -> None:
 
 			lab_df = pd.DataFrame(parsed_tests)
 			edited_lab_df = ui.data_editor(lab_df, num_rows="dynamic", width="stretch", key=f"dossier_lab_edit_{person_id}")
+			render_clinical_support_notice("ai_ocr")
 			if ui.button("💾 Tahlil Sonuçlarını Bu Kişinin Dosyasına Kaydet", type="primary", key=f"dossier_save_lab_{person_id}"):
 				with connect_db() as connection:
 					cur = connection.execute(
@@ -16080,6 +16103,7 @@ def _render_dossier_tab_vaccinations(person: sqlite3.Row, person_id: int, hp: sq
 
 	ui.markdown("#### 💉 T.C. Sağlık Bakanlığı Çocukluk Dönemi Aşı Takvimi ve İzlem Formu")
 	ui.caption("Öğrencinin resmi aşı takvimini inceleyebilir, yapılan aşıları takvim üstünde işaretleyebilir veya resmi Aşı Kartı çıktısı alabilirsiniz.")
+	render_clinical_support_notice("screening")
 
 	# Top Metric Cards
 	m_col1, m_col2, m_col3, m_col4 = ui.columns(4)
@@ -17877,7 +17901,20 @@ def _add_kv_docx_section_table(doc: docx.Document, section_title: str, rows_kv: 
 		r_v.font.color.rgb = RGBColor(15, 23, 42)
 
 
-def _add_signature_docx_block(doc: docx.Document, signers: list[tuple[str, str]]) -> None:
+def _add_report_footer_docx(doc: Any) -> None:
+	"""Resmi Word (.docx) çıktılarına yasal ve mesleki karar destek dipnotunu ekler."""
+	_ensure_docx_loaded()
+	p_foot = doc.add_paragraph()
+	p_foot.alignment = WD_ALIGN_PARAGRAPH.CENTER
+	p_foot.paragraph_format.space_before = Pt(8)
+	p_foot.paragraph_format.space_after = Pt(2)
+	r_foot = p_foot.add_run(CLINICAL_SUPPORT_NOTICES["report_footer"])
+	r_foot.font.name = "Calibri"
+	r_foot.font.size = Pt(7.5)
+	r_foot.font.color.rgb = RGBColor(100, 116, 139)
+
+
+def _add_signature_docx_block(doc: docx.Document, signers: list[tuple[str, str]], *, include_report_footer: bool = True) -> None:
 	_ensure_docx_loaded()
 	p_sp = doc.add_paragraph()
 	p_sp.paragraph_format.space_before = Pt(10)
@@ -17901,6 +17938,9 @@ def _add_signature_docx_block(doc: docx.Document, signers: list[tuple[str, str]]
 		r2.font.name = "Calibri"
 		r2.font.size = Pt(8.5)
 		r2.font.color.rgb = RGBColor(71, 85, 105)
+
+	if include_report_footer:
+		_add_report_footer_docx(doc)
 
 
 def build_visit_official_document_docx(visit_id: int, doc_mode: str = "tutanak") -> bytes:
@@ -19531,6 +19571,7 @@ def render_overview() -> None:
 		magnetic=overview_magnetic,
 		action=overview_action,
 	)
+	render_clinical_support_notice("global_sidebar")
 
 
 @ui.dialog("🏫 Okul Sınıfları Yönetimi (Ekle / Çıkar / Öğrenci Ata)", width="large")
@@ -21113,6 +21154,7 @@ def _render_unified_visit_workspace(person: sqlite3.Row) -> None:
 						ui.error(alert_txt)
 					else:
 						ui.warning(alert_txt)
+				render_clinical_support_notice("vitals")
 
 				ui.multiselect("⚡ Hızlı Şikayet / Belirti Şablonu", options=quick_symptom_options, key=s_tpl_key, on_change=_on_sym_tpl_change)
 				symptoms = ui.text_area("Belirtiler / Şikayet *", key=s_txt_key, height=70, placeholder="Kişinin şikayetini yazın veya yukarıdaki şablonlardan seçin...")
@@ -21507,6 +21549,7 @@ def render_visit() -> None:
 		picked_person = _select_visit_person_unified(selected_mode)
 		if not picked_person:
 			ui.info("💡 Yukarıdan bir **öğrenci** veya **yetişkin (öğretmen, personel, veli)** seçin; form seçtiğiniz kişiye göre otomatik olarak **🎒 Öğrenci** veya **👫 Yetişkin** klinik düzenine geçecektir.")
+			render_clinical_support_notice("vitals")
 		else:
 			_render_unified_visit_workspace(picked_person)
 
@@ -21609,6 +21652,7 @@ def create_daily_medication_docx(target_date: date, doses: list[dict]) -> io.Byt
 				for run in p.runs:
 					run.font.size = Pt(8)
 
+	_add_report_footer_docx(doc)
 	buf = io.BytesIO()
 	doc.save(buf)
 	buf.seek(0)
@@ -21770,6 +21814,7 @@ def open_add_medication_dialog(preselected_student_id: int | None = None, edit_m
 
 	ui.markdown("---")
 	ui.markdown("##### 💊 İlaç ve Tedavi Bilgileri")
+	render_clinical_support_notice("medication")
 
 	r1_c1, r1_c2 = ui.columns([2, 1.2])
 	with r1_c1:
@@ -22947,6 +22992,7 @@ def render_medication_tracker() -> None:
 		is_today_str = " (Bugün)" if selected_date == date.today() else ""
 		ui.markdown(f"<div style='font-size: 1.05rem; font-weight: 700; color: var(--teal); padding-top: 6px;'>🗓️ {day_label}{is_today_str}</div>", unsafe_allow_html=True)
 
+	render_clinical_support_notice("medication")
 	ui.markdown("---")
 
 	scheduled_doses = get_scheduled_doses_for_date(selected_date)
@@ -23477,6 +23523,7 @@ def render_vital_tracking() -> None:
 	student = select_shared_person("vital", label="Öğrenci veya kişi seçin")
 	if not student:
 		ui.caption("Vital bulguları, boy-kilo persantil özetini ve laboratuvar sonuçlarını görmek için kişi seçin.")
+		render_clinical_support_notice("vitals")
 		return
 	render_shared_person_summary(student, section_key="vital")
 
@@ -23515,6 +23562,7 @@ def render_vital_tracking() -> None:
 					vhc_raw = smart_text_input("Baş Çevresi (cm) [Persantile işlenir]", "head_circ", key=f"vit_hc_{vid_sfx}", placeholder="Örn: 48.5 veya 485", in_form=True)
 				notes = ui.text_area("Belirti / ölçüm koşulu / not", key="vital_notes")
 				save = ui.form_submit_button("Ölçümleri kaydet", type="primary")
+			render_clinical_support_notice("vitals")
 			if save:
 				systolic, diastolic = normalize_bp(sys_raw, dia_raw)
 				spo2 = normalize_spo2(spo2_raw)
@@ -23666,6 +23714,7 @@ def render_vital_tracking() -> None:
 					ui.markdown("#### PDF'den çıkarılan aralıklar")
 					ui.dataframe(preview, width="stretch", hide_index=True)
 					ui.caption("PDF metin satırları otomatik ayrıştırıldı. Yaş, ölçüm, birim ve kaynak dosyayla eşleştiğini doğrulamadan kaydetmeyin.")
+					render_clinical_support_notice("ai_ocr")
 				except Exception as error:
 					ui.warning(f"PDF'den otomatik aralık çıkarılamadı: {error}")
 			if reference_file is not None and ui.button("Referans tablosunu doğrula ve kaydet", key="save_vital_refs"):
@@ -23742,6 +23791,7 @@ def render_vital_tracking() -> None:
 							"Laboratuvar işareti": ui.column_config.TextColumn("Rapor işareti (H/L vb.)"),
 						},
 					)
+					render_clinical_support_notice("ai_ocr")
 				report_date = ui.date_input("Tahlil tarihi", value=date.today(), key=f"lab_date_{student['id']}")
 				if ui.button("Sonuçları öğrenci dosyasına kaydet", type="primary", key=f"save_lab_{student['id']}"):
 					rows = []
@@ -23806,6 +23856,7 @@ def render_measurements() -> None:
 	student = select_shared_person("meas", label="Öğrenci veya kişi seçin")
 	if not student:
 		ui.caption("Ölçüm kaydı, Z-skoru (SDS) ve persantil analizi için kişi seçin.")
+		render_clinical_support_notice("percentile")
 		return
 
 	render_shared_person_summary(student, section_key="meas")
@@ -23887,6 +23938,7 @@ def render_measurements() -> None:
 		)
 	if records.empty:
 		ui.info("Henüz ölçüm yok. Yeni bir ölçüm girerek persantil gelişimini takip edebilirsiniz.")
+		render_clinical_support_notice("percentile")
 		return
 
 	records_by_id = {int(row["id"]): row for _, row in records.iterrows()}
@@ -23970,6 +24022,8 @@ def render_measurements() -> None:
 		with card_c5:
 			ui.metric("📅 Ölçüm Tarihi", str(latest["Tarih"]))
 			ui.caption(f"Kayıtlı toplam ölçüm: **{len(records)} adet**")
+
+	render_clinical_support_notice("percentile")
 
 	# Yıllık Büyüme Hızı (cm/yıl, kg/yıl) ve Persantil Kanal Kayması İkazı (|ΔZ| >= 0.67)
 	if len(records) >= 2:
@@ -24900,7 +24954,7 @@ def build_class_screening_report_docx(class_name: str) -> bytes:
 	p_foot = doc.add_paragraph()
 	p_foot.alignment = WD_ALIGN_PARAGRAPH.CENTER
 	p_foot.paragraph_format.space_before = Pt(10)
-	r_foot = p_foot.add_run("Bu belge okul sağlık taraması ve revir kayıtları doğrultusunda sistemden otomatik üretilmiştir. Resmi tanı ve kurul raporu yerine geçmez.")
+	r_foot = p_foot.add_run(CLINICAL_SUPPORT_NOTICES["report_footer"])
 	r_foot.font.name = "Calibri"
 	r_foot.font.size = Pt(8)
 	r_foot.font.color.rgb = RGBColor(148, 163, 184)
@@ -26961,6 +27015,8 @@ def render_school_screening() -> None:
 		ui.markdown("---")
 	else:
 		ui.markdown("### 🏫 Okul Sağlık Taraması Paneli")
+
+	render_clinical_support_notice("screening")
 
 	# VIEW 1: Sınıf Kutucukları Listesi (Grid of Class Boxes)
 	if not selected_class or selected_class not in all_classes:
@@ -29359,7 +29415,7 @@ def export_custom_screening_report_docx(
 	p_foot = doc.add_paragraph()
 	p_foot.alignment = WD_ALIGN_PARAGRAPH.CENTER
 	p_foot.paragraph_format.space_before = Pt(6)
-	rf = p_foot.add_run("Not: Bu rapor okul reviri kayıtları doğrultusunda sistemden otomatik üretilmiştir. Kesin tıbbi tanı yerine geçmez.")
+	rf = p_foot.add_run(CLINICAL_SUPPORT_NOTICES["report_footer"])
 	rf.font.name = "Calibri"
 	rf.font.size = Pt(7.5)
 	rf.font.color.rgb = RGBColor(148, 163, 184)
@@ -29834,7 +29890,7 @@ tbody tr:nth-child(even) {{ background-color: #f8fafc; }}
 {risk_html}
 {ai_narr_html_block}
 {sig_html}
-<p class="footer-note">Bu rapor okul reviri kayıtları doğrultusunda sistemden otomatik üretilmiştir. Kesin tıbbi tanı ve kurul raporu yerine geçmez.</p>
+<p class="footer-note">{html.escape(CLINICAL_SUPPORT_NOTICES["report_footer"])}</p>
 </div>
 </body>
 </html>"""
@@ -30949,7 +31005,7 @@ def append_student_report_docx_section(doc: docx.Document, student_id: int, is_m
 		p_foot.alignment = WD_ALIGN_PARAGRAPH.CENTER
 		p_foot.paragraph_format.space_before = Pt(8)
 		p_foot.paragraph_format.space_after = Pt(4)
-		r_foot = p_foot.add_run("Bu belge okul reviri dahili izlem ve sağlık bilgilendirme tutanağıdır; tek başına resmi sağlık kurulu raporu veya tıbbi tanı yerine geçmez.")
+		r_foot = p_foot.add_run(CLINICAL_SUPPORT_NOTICES["report_footer"])
 		r_foot.font.name = "Calibri"
 		r_foot.font.size = Pt(7.5)
 		r_foot.font.color.rgb = RGBColor(148, 163, 184)
@@ -31279,9 +31335,9 @@ def build_student_report_section_html(student: sqlite3.Row, inst_top: str, inst_
 	</div>
 """ if report_cfg.get("include_signatures", True) else ""
 
-	disclaimer_html = """
+	disclaimer_html = f"""
 	<p style='margin-top: 30px; font-size: 11px; color: #94a3b8; text-align: center;'>
-		Bu belge okul reviri dahili izlem ve sağlık bilgilendirme tutanağıdır; tek başına resmi sağlık kurulu raporu veya tıbbi tanı yerine geçmez.
+		{html.escape(CLINICAL_SUPPORT_NOTICES["report_footer"])}
 	</p>
 """ if report_cfg.get("include_footer_disclaimer", True) else ""
 
@@ -36960,6 +37016,7 @@ def main() -> None:
 			'<div class="revir-sidebar-close-btn" role="button" tabindex="0" title="Yan Menüyü Daralt / Genişlet (Alt+B)"><span>◀</span> <span>Menüyü Daralt</span></div>',
 			unsafe_allow_html=True,
 		)
+		render_clinical_support_notice("global_sidebar", sidebar_compact=True)
 
 	# Extract clean page name regardless of emoji prefix
 	page = str(ui.session_state.get("main_menu_page", page) or page)

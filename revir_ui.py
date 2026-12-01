@@ -1169,6 +1169,78 @@ session_state: Any = _SessionStateProxy()
 # 6. KONTEYNER VE BİLEŞEN SINIFI
 # ==============================================================================
 
+CLINICAL_SUPPORT_NOTICES: dict[str, str] = {
+	"global_sidebar": (
+		"⚕️ Karar Destek Bildirimi: Bu yazılımda sunulan tüm sağlık verileri, istatistiksel hesaplamalar "
+		"ve referans aralıkları yalnızca sağlık profesyonellerinin ve uzmanların karar alma süreçlerine "
+		"destek amacıyla hazırlanmıştır; doğrudan tanı, tedavi veya otonom karar mekanizması yerine geçmez."
+	),
+	"percentile": (
+		"📊 Büyüme Eğrisi Referans Notu: Hesaplanan persantil ve Z-skoru değerleri standart popülasyon "
+		"verilerine dayalı ön izlem ve karar destek göstergeleridir. Tek başına büyüme geriliği veya "
+		"obezite tanısı koydurmaz; kesin tanı için uzman hekim muayenesi esastır."
+	),
+	"vitals": (
+		"🩺 Klinik Değerlendirme Uyarısı: Vital bulgu referans aralıkları ve sistem uyarıları, sağlık "
+		"personelinin hastayı bütüncül değerlendirmesine yardımcı olmak içindir; tek başına klinik karar "
+		"mekanizması değildir. Acil durumlarda hekime veya 112 Acil'e başvurunuz."
+	),
+	"medication": (
+		"💊 İlaç Bilgi ve Uygulama Sınırı: Bu bölümdeki prospektüs özetleri, etken madde ve doz bilgileri "
+		"yalnızca uzmanlara yönelik hızlı başvuru ve karar destek niteliğindedir. Uygulama tek başına "
+		"ilaç önerisi veya reçete kararı üretmez; uygulamalar yalnızca geçerli hekim reçetesi ve veli "
+		"onayı doğrultusunda yapılır."
+	),
+	"ai_ocr": (
+		"🤖 Yapay Zeka Karar Destek Sınırı: Yapay zeka tarafından oluşturulan metin özetleri, belge "
+		"ayrıştırmaları ve risk vurguları otonom bir karar mekanizması değildir ve hata payı içerebilir. "
+		"Tüm AI çıktıları klinik karar öncesinde yetkili sağlık uzmanı tarafından doğrulanmalıdır."
+	),
+	"screening": (
+		"📋 Tarama Sonucu Bilgilendirmesi: Tarama modülünde işaretlenen referans dışı bulgular yalnızca "
+		"erken farkındalık ve uzman yönlendirmesine destek amacı taşır; kesin tıbbi tanı niteliği yoktur."
+	),
+	"report_footer": (
+		"Yasal ve Mesleki Bilgilendirme: Bu belgede yer alan veriler ve referans değerleri okul sağlığı "
+		"izlem ve uzman karar destek süreçleri kapsamında düzenlenmiştir; tek başına tıbbi tanı veya "
+		"tedavi kararı yerine geçmez. Kesin değerlendirme için ilgili uzman hekime başvurunuz."
+	),
+}
+
+
+def build_clinical_support_notice_html(key: str, *, sidebar_compact: bool = False) -> str:
+	"""Verilen anahtara karşılık gelen klinik karar destek bildirim şeridinin tema uyumlu HTML çıktısını üretir."""
+	clean_key = str(key or "").strip()
+	raw_txt = CLINICAL_SUPPORT_NOTICES.get(clean_key, "")
+	if not raw_txt:
+		return ""
+	esc_key = html_lib.escape(clean_key, quote=True)
+	esc_full = html_lib.escape(raw_txt, quote=True)
+	if ":" in raw_txt:
+		head_part, tail_part = raw_txt.split(":", 1)
+		inner_html = (
+			f'<strong class="revir-cn-title">{html_lib.escape(head_part.strip())}:</strong> '
+			f'<span class="revir-cn-body">{html_lib.escape(tail_part.strip())}</span>'
+		)
+	else:
+		inner_html = f'<span class="revir-cn-body">{html_lib.escape(raw_txt)}</span>'
+	if sidebar_compact:
+		rail_ico = html_lib.escape(raw_txt.split(" ", 1)[0] if " " in raw_txt else "⚕️")
+		return (
+			f'<div class="revir-clinical-notice revir-clinical-notice-sb" role="note" '
+			f'data-no-box-layout="1" data-clinical-notice="{esc_key}">'
+			f'<span class="revir-cn-rail-ico" title="{esc_full}">{rail_ico}</span>'
+			f'<div class="revir-cn-content">{inner_html}</div>'
+			f'</div>'
+		)
+	return (
+		f'<div class="revir-clinical-notice" role="note" '
+		f'data-no-box-layout="1" data-clinical-notice="{esc_key}">'
+		f'<div class="revir-cn-content">{inner_html}</div>'
+		f'</div>'
+	)
+
+
 def _format_df_cell(val: Any, col_cfg: _ColumnConfig | None) -> str:
 	if val is None:
 		return ""
@@ -1694,6 +1766,15 @@ class _UIContainer:
 
 	def info(self, body: Any) -> None:
 		self._alert("info", "ℹ️", body)
+
+	def render_clinical_support_notice(self, key: str, *, sidebar_compact: bool = False) -> None:
+		if self._target_list is not None or self._is_sidebar:
+			with self:
+				_root.render_clinical_support_notice(key, sidebar_compact=sidebar_compact or self._is_sidebar)
+			return
+		notice_html = build_clinical_support_notice_html(key, sidebar_compact=sidebar_compact)
+		if notice_html:
+			_get_ctx().emit(notice_html)
 
 	def warning(self, body: Any) -> None:
 		self._alert("warning", "⚠️", body)
@@ -3003,6 +3084,7 @@ caption = _root.caption
 write = _root.write
 text = _root.text
 code = _root.code
+render_clinical_support_notice = _root.render_clinical_support_notice
 divider = _root.divider
 success = _root.success
 info = _root.info
@@ -3638,6 +3720,60 @@ html, body {
 	transition: all 0.16s ease;
 }
 .revir-sidebar-close-btn:hover { background: var(--mint); border-color: var(--teal); color: var(--teal); }
+
+/* Klinik Karar Destek (Tavsiye) Bildirim Şeridi — Dark Mode & Liquid Glass Uyumlu */
+.revir-clinical-notice {
+	margin: 6px 0 10px 0;
+	padding: 7px 11px;
+	border-radius: 9px;
+	border: 1px solid var(--line);
+	border-left: 3px solid var(--teal);
+	background: var(--card-bg);
+	backdrop-filter: blur(8px);
+	-webkit-backdrop-filter: blur(8px);
+	font-size: 0.78rem;
+	line-height: 1.42;
+	color: var(--text-muted);
+}
+.revir-clinical-notice .revir-cn-title {
+	color: var(--teal);
+	font-weight: 700;
+}
+.revir-clinical-notice .revir-cn-body {
+	color: var(--text-muted);
+}
+.revir-clinical-notice-sb {
+	margin-top: 10px;
+	margin-bottom: 4px;
+	padding: 7px 9px;
+	font-size: 0.72rem;
+	line-height: 1.36;
+}
+.revir-clinical-notice-sb .revir-cn-rail-ico {
+	display: none;
+}
+.revir-sidebar.collapsed .revir-clinical-notice-sb {
+	padding: 6px 2px;
+	border-left-width: 1px;
+	text-align: center;
+	cursor: help;
+}
+.revir-sidebar.collapsed .revir-clinical-notice-sb .revir-cn-content {
+	display: none !important;
+}
+.revir-sidebar.collapsed .revir-clinical-notice-sb .revir-cn-rail-ico {
+	display: inline-block;
+	font-size: 15px;
+	line-height: 1;
+}
+.revir-chat-ai-notice {
+	padding: 5px 11px;
+	font-size: 10.5px;
+	line-height: 1.32;
+	color: var(--text-muted);
+	background: var(--card-bg);
+	border-top: 1px solid var(--line);
+}
 
 /* Form Alanları */
 .revir-field { margin-bottom: 10px; }
@@ -5176,6 +5312,7 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 		</div>
 	</div>
 	<div id="revir-chat-files" class="revir-chat-files"></div>
+	<div class="revir-chat-ai-notice" role="note" data-clinical-notice="ai_ocr">__REVIR_AI_OCR_NOTICE__</div>
 	<div class="revir-chat-composer">
 		<label class="revir-chat-ibtn" title="Dosya / Tahlil / Görsel Ekle (.pdf, .png, .jpg, .xlsx, .docx, .csv)">
 			📎
@@ -9169,8 +9306,10 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 			var dock = ensureDockElement();
 			if (sidebarEl) {
 				var closeBtn = sidebarEl.querySelector(".revir-sidebar-close-btn");
-				if (closeBtn && closeBtn.parentNode === sidebarEl) {
-					sidebarEl.insertBefore(dock, closeBtn);
+				var closeWrap = closeBtn ? (closeBtn.closest(".revir-md") || closeBtn) : null;
+				var anchorEl = closeWrap || sidebarEl.querySelector(".revir-clinical-notice-sb");
+				if (anchorEl && anchorEl.parentNode === sidebarEl) {
+					sidebarEl.insertBefore(dock, anchorEl);
 				} else {
 					sidebarEl.appendChild(dock);
 				}
@@ -9564,6 +9703,7 @@ class LocalUIServer:
 						.replace("__REVIR_INIT_TOPBAR__", init_tb)
 						.replace("__REVIR_INIT_MAIN__", init_main)
 						.replace("__REVIR_INITIAL_JSON__", init_json)
+						.replace("__REVIR_AI_OCR_NOTICE__", html_lib.escape(CLINICAL_SUPPORT_NOTICES["ai_ocr"]))
 					)
 					self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", page_html.encode("utf-8"))
 					return

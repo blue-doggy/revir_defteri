@@ -1048,6 +1048,7 @@ def render_insulin_diabetes_page(ctx_api: dict[str, Any]) -> None:
 		f"</div></div>",
 		unsafe_allow_html=True,
 	)
+	ui.render_clinical_support_notice("medication")
 
 	if not all_stu_rows:
 		ui.info("Sistemde henüz kayıtlı öğrenci bulunmuyor. Önce '👥 Öğrenciler' sayfasından öğrenci ekleyin.")

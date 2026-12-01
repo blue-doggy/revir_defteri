@@ -1835,6 +1835,7 @@ def render_smart_template_and_ai_import_tab(
 			"Klinik Uyarı": ui.column_config.TextColumn("Klinik Uyarı", disabled=True),
 		},
 	)
+	ui.render_clinical_support_notice("ai_ocr")
 
 	btn_commit_lbl = (
 		f"🚀 {len(preview_df)} Yetişkinin Profil ve Tarama Verilerini Kaydet"

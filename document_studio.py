@@ -923,9 +923,19 @@ def render_html_body_to_pdf_bytes(
 	landscape: bool = False,
 	margin_pt: float = 40.0,
 	overlays_by_page: dict[int, list[dict[str, Any]]] | None = None,
+	include_report_footer: bool = False,
 ) -> bytes:
 	"""Verilen HTML gövdesini gerçek TTF Türkçe fontlarla vektör A4 PDF'e çevirir ve isteğe bağlı imza/metin damgaları basar."""
 	import pymupdf
+
+	effective_body = body_html or "<p></p>"
+	footer_txt = ui.CLINICAL_SUPPORT_NOTICES.get("report_footer", "")
+	if include_report_footer and footer_txt and footer_txt not in effective_body:
+		effective_body = (
+			f"{effective_body}\n"
+			f"<p style='margin-top:14pt;font-size:8pt;color:#64748b;text-align:center;'>"
+			f"{html.escape(footer_txt)}</p>"
+		)
 
 	fp = find_unicode_ttf_font(family=font_family)
 	arch = pymupdf.Archive(str(Path(fp).parent)) if fp else None
@@ -946,7 +956,7 @@ def render_html_body_to_pdf_bytes(
 
 	buf = io.BytesIO()
 	writer = pymupdf.DocumentWriter(buf)
-	story = pymupdf.Story(body_html or "<p></p>", user_css=css, archive=arch)
+	story = pymupdf.Story(effective_body, user_css=css, archive=arch)
 	mediabox = pymupdf.paper_rect("a4-l" if landscape else "a4")
 	where = mediabox + (margin_pt, margin_pt, -margin_pt, -margin_pt)
 	more = True
@@ -4128,6 +4138,7 @@ def render_smart_document_importer_dialog(ctx_api: dict[str, Any], initial_file_
 				f"🔎 Belgeden okunan kişi ipucu: **Ad:** `{hints.get('name_hint') or '—'}` · "
 				f"**No:** `{hints.get('student_no_hint') or '—'}` · **Sınıf:** `{hints.get('class_hint') or '—'}`"
 			)
+		ui.render_clinical_support_notice("ai_ocr")
 
 		# Öğrenci Eşleştirme Seçicisi
 		ranked = rank_matching_people(ctx_api["connect_db"], hints, limit=25)

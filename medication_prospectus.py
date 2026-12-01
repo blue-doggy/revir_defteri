@@ -2528,7 +2528,11 @@ def build_prospectus_docx(
 
 	p_ft = doc.add_paragraph()
 	p_ft.paragraph_format.space_before = Pt(10)
-	r_f = p_ft.add_run(f"Düzenleyen: {nurse_name} | {datetime.now().strftime('%d.%m.%Y %H:%M')}\n{PROSPECTUS_DISCLAIMER}")
+	r_f = p_ft.add_run(
+		f"Düzenleyen: {nurse_name} | {datetime.now().strftime('%d.%m.%Y %H:%M')}\n"
+		f"{PROSPECTUS_DISCLAIMER}\n"
+		f"{ui.CLINICAL_SUPPORT_NOTICES['report_footer']}"
+	)
 	r_f.font.size = Pt(8.5)
 	r_f.font.color.rgb = RGBColor(100, 116, 139)
 
@@ -2559,6 +2563,7 @@ def _rx_badge_html(rx_type: str) -> str:
 
 def render_tabip_official_drug_card(tabip_rec: dict[str, Any]) -> None:
 	"""TABİP 7.987 resmi ilaç kaydını sade, minimalist monograf ve SGK muadil listesiyle çizer."""
+	ui.render_clinical_support_notice("medication")
 	nm = html.escape(str(tabip_rec.get("medication_name") or "İlaç"))
 	ing = html.escape(str(tabip_rec.get("generic_name") or "Belirtilmedi"))
 	atc = html.escape(str(tabip_rec.get("atc_code") or "—"))
@@ -2618,6 +2623,7 @@ def render_tabip_official_drug_card(tabip_rec: dict[str, Any]) -> None:
 
 def render_prospectus_preview_cards(record: dict[str, Any]) -> None:
 	"""İlacın 5 zorunlu klinik prospektüs bölümünü minimalist, yüksek okunabilirlikli monograf düzeninde çizer."""
+	ui.render_clinical_support_notice("medication")
 	med_title_raw = str(record.get("medication_name") or "İlaç Prospektüsü")
 	med_title = html.escape(med_title_raw)
 	gen_raw = str(record.get("generic_name") or "")
@@ -3429,6 +3435,8 @@ def render_prospectus_tab(
 					else "ℹ️ Yerleşik klinik prospektüs kayıtlarının tamamı güncel."
 				)
 				ui.rerun()
+
+	ui.render_clinical_support_notice("medication")
 
 	# --- 2. Sade Tek Satır Arama & Akıllı Kapsam Çubuğu ---
 	sf1, sf2, sf3 = ui.columns([2.35, 1.25, 1.25], vertical_alignment="bottom")

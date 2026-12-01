@@ -724,6 +724,73 @@ class TestPersantilCoreAndUI(unittest.TestCase):
         self.assertNotIn("revir-ov-resizable", ov_html + ov_scripts)
         self.assertNotIn("initOverviewResizableCards", ov_html + ov_scripts)
 
+    def test_10_clinical_support_notices_across_modules_and_reports(self):
+        import io
+        import docx as py_docx
+        import document_studio
+
+        with self.connect() as conn:
+            conn.execute("INSERT OR IGNORE INTO classes(name) VALUES ('1-A')")
+            cid = conn.execute("SELECT id FROM classes WHERE name='1-A'").fetchone()["id"]
+            cur = conn.execute(
+                "INSERT INTO students(class_id, full_name, student_no, sex, birth_date, person_type) VALUES (?, 'Kerem Yılmaz', '109', 'E', '2018-05-10', 'Öğrenci')",
+                (cid,),
+            )
+            sid = int(cur.lastrowid)
+            conn.execute(
+                "INSERT INTO measurements(student_id, measured_on, height_cm, weight_kg, age_months, bmi) VALUES (?, '2026-10-10', 128.0, 26.0, 101, 15.87)",
+                (sid,),
+            )
+
+        # 1. Yan menü altı & Ana Panel (global_sidebar)
+        revir_ui.reset_session()
+        revir_ui.session_state["main_menu_page"] = "📊 Genel Bakış"
+        out_main = revir_ui.run_action_headless(persantil.main, {"action": "render"})
+        self.assertIn('data-clinical-notice="global_sidebar"', str(out_main.get("sidebar_html") or ""))
+        self.assertIn('data-clinical-notice="global_sidebar"', str(out_main.get("main_html") or ""))
+
+        # 2. Persantil & Büyüme Takibi (percentile)
+        revir_ui.reset_session()
+        persantil.set_active_person(sid)
+        out_meas = revir_ui.run_action_headless(persantil.render_measurements, {"action": "render"})
+        self.assertIn('data-clinical-notice="percentile"', str(out_meas.get("main_html") or ""))
+
+        # 3. Revir Başvuru & Vital Bulgular (vitals)
+        revir_ui.reset_session()
+        persantil.set_active_person(sid)
+        out_vis = revir_ui.run_action_headless(persantil.render_visit, {"action": "render"})
+        self.assertIn('data-clinical-notice="vitals"', str(out_vis.get("main_html") or ""))
+        out_vit = revir_ui.run_action_headless(persantil.render_vital_tracking, {"action": "render"})
+        self.assertIn('data-clinical-notice="vitals"', str(out_vit.get("main_html") or ""))
+
+        # 4. İlaç Takip, Reçete Çizelgesi ve Diyabet (medication)
+        revir_ui.reset_session()
+        out_med = revir_ui.run_action_headless(persantil.render_medication_tracker, {"action": "render"})
+        self.assertIn('data-clinical-notice="medication"', str(out_med.get("main_html") or ""))
+        out_ins = revir_ui.run_action_headless(persantil.render_insulin_diabetes, {"action": "render"})
+        self.assertIn('data-clinical-notice="medication"', str(out_ins.get("main_html") or ""))
+
+        # 5. Okul Sağlık Taramaları & Aşı Takvimi (screening)
+        revir_ui.reset_session()
+        out_scr = revir_ui.run_action_headless(persantil.render_school_screening, {"action": "render"})
+        self.assertIn('data-clinical-notice="screening"', str(out_scr.get("main_html") or ""))
+        st_row = persantil.get_person_by_id(sid)
+        out_vac = revir_ui.run_action_headless(lambda: persantil._render_dossier_tab_vaccinations(st_row, sid, None), {"action": "render"})
+        self.assertIn('data-clinical-notice="screening"', str(out_vac.get("main_html") or ""))
+
+        # 6. Resmi Raporlar & Veli Çıktıları (.docx / .pdf / HTML) (report_footer)
+        footer_txt = persantil.CLINICAL_SUPPORT_NOTICES["report_footer"]
+        stu_docx_bytes = persantil.build_student_report_docx(sid)
+        doc_obj = py_docx.Document(io.BytesIO(stu_docx_bytes))
+        all_doc_text = "\n".join(p.text for p in doc_obj.paragraphs)
+        self.assertIn(footer_txt, all_doc_text)
+
+        stu_html = persantil.build_student_report_section_html(st_row, "MEB", "Okul", "Hemşire", "Müdür")
+        self.assertIn("Yasal ve Mesleki Bilgilendirme:", stu_html)
+
+        pdf_bytes = document_studio.render_html_body_to_pdf_bytes("<p>Test Klinik Rapor</p>", include_report_footer=True)
+        self.assertTrue(pdf_bytes.startswith(b"%PDF"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

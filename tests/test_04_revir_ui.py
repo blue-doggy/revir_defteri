@@ -311,6 +311,37 @@ class TestRevirUI(unittest.TestCase):
         # Original DataFrame row index (2 for Ahmet Yılmaz) preserved in cell click handler
         self.assertIn('__revirDfSelect("tbl_alpha_lock", 2,', html)
 
+    def test_clinical_support_notices_dictionary_and_rendering(self):
+        expected_keys = {
+            "global_sidebar",
+            "percentile",
+            "vitals",
+            "medication",
+            "ai_ocr",
+            "screening",
+            "report_footer",
+        }
+        self.assertEqual(set(revir_ui.CLINICAL_SUPPORT_NOTICES.keys()), expected_keys)
+        for k in expected_keys:
+            self.assertTrue(len(revir_ui.CLINICAL_SUPPORT_NOTICES[k]) > 40)
+
+        def _cn_app():
+            with revir_ui.sidebar:
+                revir_ui.render_clinical_support_notice("global_sidebar", sidebar_compact=True)
+            for nk in ("percentile", "vitals", "medication", "ai_ocr", "screening"):
+                revir_ui.render_clinical_support_notice(nk)
+
+        out = revir_ui.run_action_headless(_cn_app, {"action": "render"})
+        sb_html = str(out.get("sidebar_html") or "")
+        main_html = str(out.get("main_html") or "")
+        self.assertIn('data-clinical-notice="global_sidebar"', sb_html)
+        self.assertIn("revir-clinical-notice-sb", sb_html)
+        self.assertIn("revir-cn-rail-ico", sb_html)
+        for nk in ("percentile", "vitals", "medication", "ai_ocr", "screening"):
+            self.assertIn(f'data-clinical-notice="{nk}"', main_html)
+            self.assertIn('data-no-box-layout="1"', main_html)
+        self.assertIn('class="revir-chat-ai-notice"', revir_ui._SHELL_HTML)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
