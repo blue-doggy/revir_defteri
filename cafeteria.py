@@ -2554,6 +2554,256 @@ def copy_month_menu_aligned(
 	}
 
 
+CAFETERIA_AI_PLAN_RULES_KEY = "cafeteria_ai_plan_rules_json"
+
+
+def parse_ai_auto_plan_rules(app_cfg: dict[str, str] | None = None) -> dict[str, Any]:
+	"""`app_settings` içindeki AI otomatik menü planlama kurallarını ayrıştırır."""
+	cfg = app_cfg or {}
+	raw = str(cfg.get(CAFETERIA_AI_PLAN_RULES_KEY) or "").strip()
+	parsed: dict[str, Any] = {}
+	if raw:
+		try:
+			val = json.loads(raw)
+			if isinstance(val, dict):
+				parsed = val
+		except Exception:
+			parsed = {}
+	gen_rules = str(parsed.get("general_rules") or "").strip()
+	raw_slot_rules = parsed.get("slot_rules")
+	slot_rules: dict[str, str] = {}
+	if isinstance(raw_slot_rules, dict):
+		for k, v in raw_slot_rules.items():
+			ks = str(k or "").strip()
+			vs = str(v or "").strip()
+			if ks and vs:
+				slot_rules[ks] = vs
+	only_empty = bool(parsed.get("only_empty_slots", False))
+	bank_only = bool(parsed.get("bank_only", False))
+	has_any_rule = bool(gen_rules or slot_rules or only_empty or bank_only)
+	return {
+		"general_rules": gen_rules,
+		"slot_rules": slot_rules,
+		"only_empty_slots": only_empty,
+		"bank_only": bank_only,
+		"has_active_rules": has_any_rule,
+	}
+
+
+def save_ai_auto_plan_rules(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	save_cfg_fn: Callable[[dict[str, str]], None] | None,
+	rules_payload: dict[str, Any],
+) -> dict[str, Any]:
+	"""AI otomatik menü planlama kurallarını `app_settings` tablosuna kalıcı olarak kaydeder."""
+	clean_slot_rules: dict[str, str] = {}
+	for k, v in (rules_payload.get("slot_rules") or {}).items():
+		ks = str(k or "").strip()
+		vs = str(v or "").strip()
+		if ks and vs:
+			clean_slot_rules[ks] = vs
+	clean_obj = {
+		"general_rules": str(rules_payload.get("general_rules") or "").strip(),
+		"slot_rules": clean_slot_rules,
+		"only_empty_slots": bool(rules_payload.get("only_empty_slots", False)),
+		"bank_only": bool(rules_payload.get("bank_only", False)),
+	}
+	json_str = json.dumps(clean_obj, ensure_ascii=False)
+	updates = {CAFETERIA_AI_PLAN_RULES_KEY: json_str}
+	if callable(save_cfg_fn):
+		save_cfg_fn(updates)
+	else:
+		with connect_db_fn() as conn:
+			conn.execute(
+				"INSERT INTO app_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+				(CAFETERIA_AI_PLAN_RULES_KEY, json_str),
+			)
+	return parse_ai_auto_plan_rules(updates)
+
+
+def build_ai_auto_plan_instruction(
+	rules_cfg: dict[str, Any] | None,
+	active_slots: list[str] | None = None,
+) -> str:
+	"""Genel ve öğün bazlı kullanıcı kurallarını Gemini AI promptuna uygun tek metne derler."""
+	if not isinstance(rules_cfg, dict):
+		return ""
+	parts: list[str] = []
+	gen_txt = str(rules_cfg.get("general_rules") or "").strip()
+	if gen_txt:
+		parts.append(f"Genel Hazırlama Kuralları: {gen_txt}")
+	slot_rules = rules_cfg.get("slot_rules") or {}
+	if isinstance(slot_rules, dict) and slot_rules:
+		act_folds = {_tr_fold(s): s for s in (active_slots or []) if str(s).strip()}
+		slot_lines: list[str] = []
+		for sl_k, sl_rule in slot_rules.items():
+			rule_s = str(sl_rule or "").strip()
+			if not rule_s:
+				continue
+			kf = _tr_fold(sl_k)
+			if act_folds and kf not in act_folds:
+				continue
+			disp_sl = act_folds.get(kf, sl_k)
+			slot_lines.append(f"- [{disp_sl}]: {rule_s}")
+		if slot_lines:
+			parts.append("Öğün Bazlı Özel Kurallar:\n" + "\n".join(slot_lines))
+	if rules_cfg.get("bank_only"):
+		parts.append(
+			"KESİN BANKA KURALI: Yalnızca [KAYITLI YEMEKLER BANKASI] listesindeki yemek adlarını birebir kullan; bankada bulunmayan yeni yemek uydurma."
+		)
+	return "\n".join(parts).strip()
+
+
+def _match_slot_to_active(raw_slot: Any, active_slots: list[str]) -> str:
+	"""Modelden gelen `meal_slot` değerini aktif öğün listesine güvenli şekilde eşler; eşleşmezse boş döndürür."""
+	if not active_slots:
+		return ""
+	s = str(raw_slot or "").strip()
+	if not s:
+		return active_slots[0] if len(active_slots) == 1 else ""
+	if s in active_slots:
+		return s
+	sf = _tr_fold(s)
+	for cs in active_slots:
+		if _tr_fold(cs) == sf:
+			return cs
+	for cs in active_slots:
+		cf = _tr_fold(cs)
+		if sf and cf and (sf in cf or cf in sf):
+			return cs
+	s_toks = [
+		t for t in re.split(r"[^a-z0-9]+", sf)
+		if len(t) >= 3 and t not in ("ogun", "ogunu", "yemek", "yemegi", "menusu", "menu", "saati")
+	]
+	if s_toks:
+		for cs in active_slots:
+			cf = _tr_fold(cs)
+			if any(t in cf for t in s_toks):
+				return cs
+	if any(tag in sf for tag in ("ikindi", "ara", "kusluk", "beslenme", "etut", "gece")):
+		for cs in active_slots:
+			if any(tag in _tr_fold(cs) for tag in ("ikindi", "ara", "kusluk", "beslenme", "etut", "gece")):
+				return cs
+	elif any(tag in sf for tag in ("kahvalti", "sabah")):
+		for cs in active_slots:
+			cf = _tr_fold(cs)
+			if ("kahvalti" in cf or "sabah" in cf) and "ikindi" not in cf:
+				return cs
+	elif "sahur" in sf:
+		for cs in active_slots:
+			if "sahur" in _tr_fold(cs):
+				return cs
+	elif "iftar" in sf:
+		for cs in active_slots:
+			if "iftar" in _tr_fold(cs):
+				return cs
+	elif "ogle" in sf:
+		for cs in active_slots:
+			if "ogle" in _tr_fold(cs):
+				return cs
+	elif "aksam" in sf:
+		for cs in active_slots:
+			if "aksam" in _tr_fold(cs):
+				return cs
+	return active_slots[0] if len(active_slots) == 1 else ""
+
+
+def _extract_banned_keywords_from_rules(rule_text: str) -> list[str]:
+	"""Kullanıcı kurallarındaki 'X olmasın / X kullanılmasın / X yasak / X hariç' ifadelerinden yasaklı kelimeleri çıkarır."""
+	if not rule_text:
+		return []
+	folded = _tr_fold(rule_text)
+	banned: list[str] = []
+	for m in re.finditer(r"([a-z0-9\s]{3,35}?)\s+(?:olmasin|kullanilmasin|verilmesin|yasak|haric|istemiyorum)", folded):
+		phrase = m.group(1).strip()
+		parts = [p.strip() for p in re.split(r"\b(?:ve|veya|ile)\b|[,;/]", phrase) if len(p.strip()) >= 3]
+		for tok in parts[-3:]:
+			clean_tok = re.sub(r"^(?:hic|kesinlikle|asla|menude|ogunlerde|haftada)\s+", "", tok).strip()
+			if len(clean_tok) >= 3 and clean_tok not in banned:
+				banned.append(clean_tok)
+	return banned
+
+
+def _pick_bank_dishes_for_slot(
+	dishes: list[dict[str, Any]],
+	slot_name: str,
+	step_i: int,
+	rule_text: str = "",
+) -> list[int]:
+	"""Öğünün niteliğine (kahvaltı / ara öğün / ana öğün) ve yasaklı kelime kurallarına göre Yemekler Bankasından dengeli seçim yapar."""
+	if not dishes:
+		return []
+	banned_kw = _extract_banned_keywords_from_rules(rule_text)
+	filtered = [
+		d for d in dishes
+		if not any(
+			bk in _tr_fold(str(d.get("name") or "")) or bk in _tr_fold(" ".join(d.get("allergens") or []))
+			for bk in banned_kw
+		)
+	] or list(dishes)
+
+	by_cat: dict[str, list[int]] = {}
+	for d in filtered:
+		by_cat.setdefault(str(d.get("category") or "Ana Yemek"), []).append(int(d["id"]))
+	all_ids = [int(d["id"]) for d in filtered]
+	sf = _tr_fold(slot_name)
+	chosen: list[int] = []
+
+	is_breakfast = any(k in sf for k in ("kahvalti", "sabah", "sahur")) and "ikindi" not in sf
+	is_snack = any(k in sf for k in ("ikindi", "ara", "kusluk", "beslenme", "atistirma", "etut", "gece"))
+
+	if is_breakfast:
+		k_pool = by_cat.get("Kahvaltılık") or []
+		for off in range(min(3, len(k_pool))):
+			did = k_pool[(step_i + off) % len(k_pool)]
+			if did not in chosen:
+				chosen.append(did)
+		if not chosen and by_cat.get("Çorba"):
+			chosen.append(by_cat["Çorba"][step_i % len(by_cat["Çorba"])])
+		if by_cat.get("İçecek"):
+			did_dr = by_cat["İçecek"][step_i % len(by_cat["İçecek"])]
+			if did_dr not in chosen:
+				chosen.append(did_dr)
+		elif by_cat.get("Tatlı / Meyve"):
+			did_fr = by_cat["Tatlı / Meyve"][step_i % len(by_cat["Tatlı / Meyve"])]
+			if did_fr not in chosen:
+				chosen.append(did_fr)
+	elif is_snack:
+		snack_main = (
+			(by_cat.get("Kahvaltılık") or [])
+			+ (by_cat.get("Tatlı / Meyve") or [])
+			+ (by_cat.get("Pilav / Makarna / Börek") or [])
+		)
+		if snack_main:
+			chosen.append(snack_main[step_i % len(snack_main)])
+		snack_comp = (by_cat.get("İçecek") or []) + (by_cat.get("Salata / Meze / Yoğurt") or []) + (by_cat.get("Tatlı / Meyve") or [])
+		for off in range(len(snack_comp)):
+			did_c = snack_comp[(step_i + off) % len(snack_comp)]
+			if did_c not in chosen:
+				chosen.append(did_c)
+				break
+	else:
+		for cat_key in ("Çorba", "Ana Yemek", "Pilav / Makarna / Börek"):
+			pool = by_cat.get(cat_key) or []
+			if pool:
+				did = pool[step_i % len(pool)]
+				if did not in chosen:
+					chosen.append(did)
+		side_pool = (by_cat.get("Salata / Meze / Yoğurt") or []) + (by_cat.get("Tatlı / Meyve") or []) + (by_cat.get("İçecek") or [])
+		if side_pool:
+			did_s = side_pool[step_i % len(side_pool)]
+			if did_s not in chosen:
+				chosen.append(did_s)
+
+	if not chosen and all_ids:
+		target_cnt = 2 if is_snack else 3
+		for off in range(min(target_cnt, len(all_ids))):
+			did = all_ids[(step_i + off) % len(all_ids)]
+			if did not in chosen:
+				chosen.append(did)
+	return chosen
+
+
 def auto_plan_menu_from_dishes_bank(
 	connect_db_fn: Callable[[], sqlite3.Connection],
 	*,
@@ -2567,16 +2817,47 @@ def auto_plan_menu_from_dishes_bank(
 	sync_to_diabetes: bool = True,
 	custom_instruction: str = "",
 	kcal_band: tuple[float, float] = (0.0, 0.0),
+	only_empty_slots: bool = False,
+	bank_only: bool = False,
+	slot_rules: dict[str, str] | None = None,
 ) -> dict[str, Any]:
 	"""Yemekler Bankasındaki yemekleri inceleyerek (Gemini AI aktifse AI ile, değilse akıllı dengeli rotasyonla)
-	seçili iş günleri için tek tıkla menü planlar ve doğrudan takvime kaydeder.
+	seçili iş günleri ve TÜM aktif/eklenmiş öğünler için tek tıkla menü planlar ve doğrudan takvime kaydeder.
 	"""
-	if not target_workdays or not active_slots:
+	clean_slots = [str(s).strip() for s in (active_slots or []) if str(s).strip()]
+	if not target_workdays or not clean_slots:
 		return {"ok": False, "error": "Planlanacak aktif iş günü veya öğün bulunamadı.", "saved_slots": 0}
+
+	existing_month_plans = get_menu_plans_for_month(connect_db_fn, year_month)
+	target_dates_ordered = [str(w["date_iso"])[:10] for w in target_workdays if w.get("date_iso")]
+	valid_dates = set(target_dates_ordered)
+	existing_filled_pairs: set[tuple[str, str]] = {
+		(dt_k, sl_k)
+		for (dt_k, sl_k), rec in existing_month_plans.items()
+		if rec.get("dish_ids")
+	}
+
+	required_pairs: list[tuple[str, str]] = [
+		(dt_iso, sl)
+		for dt_iso in target_dates_ordered
+		for sl in clean_slots
+		if not (only_empty_slots and (dt_iso, sl) in existing_filled_pairs)
+	]
+	if not required_pairs:
+		return {
+			"ok": True,
+			"mode": "kept_existing",
+			"model": "Mevcut Dolu Öğünler Korundu",
+			"saved_slots": 0,
+			"new_dishes": 0,
+		}
 
 	dishes = get_all_dishes(connect_db_fn)
 	by_name: dict[str, int] = {_tr_fold(d["name"]): int(d["id"]) for d in dishes}
 	eff_p = max(0, int(planned_portions or 0))
+	slots_needing_plan = list(dict.fromkeys(sl for _, sl in required_pairs))
+	dates_needing_plan_set = {dt for dt, _ in required_pairs}
+	workdays_for_ai = [w for w in target_workdays if str(w.get("date_iso") or "")[:10] in dates_needing_plan_set]
 
 	if is_ai_on and str(api_key or "").strip():
 		bank_compact = [
@@ -2591,59 +2872,87 @@ def auto_plan_menu_from_dishes_bank(
 			for d in dishes
 		]
 		band_hint = (
-			f"Öğün başına hedef enerji aralığı: {kcal_band[0]:g}-{kcal_band[1]:g} kcal. "
+			f"Ana öğün başına hedef enerji aralığı: {kcal_band[0]:g}-{kcal_band[1]:g} kcal. "
 			if (kcal_band and kcal_band[0] > 0 and kcal_band[1] > 0)
 			else ""
 		)
-		bank_rule = (
-			"ÖNCELİKLE Yemekler Bankasındaki mevcut yemekleri kullanarak dengeli bir menü (Çorba + Ana Yemek + Yardımcı/Pilav-Makarna + Salata/Yoğurt/Meyve/İçecek) oluştur; "
-			"aynı hafta içinde ana yemekleri tekrar etme. "
-			if bank_compact
-			else "Dengeli okul menüsü (Çorba + Ana Yemek + Yardımcı + Tamamlayıcı) oluştur. "
-		)
+		if bank_only and bank_compact:
+			bank_rule = (
+				"YALNIZCA [KAYITLI YEMEKLER BANKASI] listesindeki mevcut yemekleri kullan (banka dışından yeni yemek ekleme); "
+				"her öğüne kendi niteliğine uygun dengeli çeşit seç ve aynı hafta içinde ana yemekleri tekrar etme.\n"
+			)
+		elif bank_compact:
+			bank_rule = (
+				"ÖNCELİKLE [KAYITLI YEMEKLER BANKASI] listesindeki mevcut yemekleri kullanarak her öğüne niteliğine uygun dengeli menü oluştur; "
+				"aynı hafta içinde ana yemekleri tekrar etme.\n"
+			)
+		else:
+			bank_rule = "Her öğüne kendi niteliğine uygun dengeli okul menüsü oluştur; aynı hafta içinde ana yemekleri tekrar etme.\n"
+
 		inst_full = (band_hint + bank_rule + str(custom_instruction or "").strip()).strip()
+		existing_ctx = [
+			{"date": r["plan_date"], "slot": r["meal_slot"], "dishes": r.get("dish_names") or []}
+			for (dt_k, sl_k), r in existing_month_plans.items()
+			if r.get("dish_names") and (only_empty_slots or dt_k not in valid_dates)
+		]
+
+		def _resolve_plan_dish_ids(raw_dishes_list: list[Any], slot_nm: str) -> tuple[list[int], int]:
+			d_ids_out: list[int] = []
+			added_cnt = 0
+			for raw_d in (raw_dishes_list or []):
+				d_name_s = str(raw_d.get("name") if isinstance(raw_d, dict) else raw_d or "").strip()
+				if not d_name_s:
+					continue
+				dfold = _tr_fold(d_name_s)
+				found_id = by_name.get(dfold)
+				if not found_id and bank_only and by_name:
+					for b_fold, b_id in by_name.items():
+						if dfold and b_fold and (dfold in b_fold or b_fold in dfold):
+							found_id = b_id
+							break
+				if found_id:
+					if found_id not in d_ids_out:
+						d_ids_out.append(found_id)
+				elif not bank_only:
+					new_id, created, _ = register_missing_dish_to_bank(
+						connect_db_fn,
+						raw_d if isinstance(raw_d, dict) else {"name": d_name_s},
+						meal_slot=slot_nm,
+						is_ai_on=False,
+					)
+					if new_id > 0:
+						by_name[dfold] = new_id
+						if new_id not in d_ids_out:
+							d_ids_out.append(new_id)
+						if created:
+							added_cnt += 1
+			return d_ids_out, added_cnt
+
 		ok_gm, res_gm, used_gm = gai.generate_monthly_cafeteria_menu_with_gemini(
 			api_key=api_key,
 			model=model,
 			year_month=year_month,
-			workdays_list=[{"date": w["date_iso"], "weekday": w.get("weekday_name", "")} for w in target_workdays],
-			meal_slots=active_slots,
+			workdays_list=[{"date": w["date_iso"], "weekday": w.get("weekday_name", "")} for w in workdays_for_ai],
+			meal_slots=slots_needing_plan,
 			available_dishes=bank_compact,
 			custom_instruction=inst_full,
+			existing_plans_context=existing_ctx if existing_ctx else None,
 		)
 		if ok_gm and isinstance(res_gm, dict) and res_gm.get("plans"):
 			saved_n = 0
 			new_bank_n = 0
-			valid_dates = {w["date_iso"] for w in target_workdays}
+			saved_pairs_ai: set[tuple[str, str]] = set()
 			for item in res_gm["plans"]:
 				p_dt = str(item.get("plan_date") or "")[:10]
 				if p_dt not in valid_dates:
 					continue
-				sl_nm = str(item.get("meal_slot") or active_slots[0])
-				if sl_nm not in active_slots:
-					sl_nm = active_slots[0]
-				d_ids_p: list[int] = []
-				for raw_d in (item.get("dishes") or []):
-					d_name_s = str(raw_d.get("name") if isinstance(raw_d, dict) else raw_d or "").strip()
-					if not d_name_s:
-						continue
-					found_id = by_name.get(_tr_fold(d_name_s))
-					if found_id:
-						if found_id not in d_ids_p:
-							d_ids_p.append(found_id)
-					else:
-						new_id, created, _ = register_missing_dish_to_bank(
-							connect_db_fn,
-							raw_d if isinstance(raw_d, dict) else {"name": d_name_s},
-							meal_slot=sl_nm,
-							is_ai_on=False,
-						)
-						if new_id > 0:
-							by_name[_tr_fold(d_name_s)] = new_id
-							if new_id not in d_ids_p:
-								d_ids_p.append(new_id)
-							if created:
-								new_bank_n += 1
+				sl_nm = _match_slot_to_active(item.get("meal_slot"), clean_slots)
+				if not sl_nm:
+					continue
+				if only_empty_slots and (p_dt, sl_nm) in existing_filled_pairs:
+					continue
+				d_ids_p, add_c = _resolve_plan_dish_ids(item.get("dishes") or [], sl_nm)
+				new_bank_n += add_c
 				if d_ids_p:
 					upsert_menu_plan_slot(
 						connect_db_fn,
@@ -2653,7 +2962,81 @@ def auto_plan_menu_from_dishes_bank(
 						planned_portions=eff_p if eff_p > 0 else None,
 						sync_to_diabetes=sync_to_diabetes,
 					)
+					saved_pairs_ai.add((p_dt, sl_nm))
 					saved_n += 1
+
+			# Çoklu öğün seçiliyken AI bazı öğünleri (örn. eklenen 2./3. veya özel öğünü) atladıysa hedefli tamamla
+			if len(slots_needing_plan) > 1 and saved_pairs_ai:
+				ai_touched_slots = {sl for _, sl in saved_pairs_ai}
+				completely_missed_slots = [sl for sl in slots_needing_plan if sl not in ai_touched_slots]
+				if completely_missed_slots:
+					ok_gm2, res_gm2, _ = gai.generate_monthly_cafeteria_menu_with_gemini(
+						api_key=api_key,
+						model=model,
+						year_month=year_month,
+						workdays_list=[{"date": w["date_iso"], "weekday": w.get("weekday_name", "")} for w in workdays_for_ai],
+						meal_slots=completely_missed_slots,
+						available_dishes=bank_compact,
+						custom_instruction=inst_full,
+						existing_plans_context=existing_ctx if existing_ctx else None,
+					)
+					if ok_gm2 and isinstance(res_gm2, dict) and res_gm2.get("plans"):
+						for item2 in res_gm2["plans"]:
+							p_dt2 = str(item2.get("plan_date") or "")[:10]
+							if p_dt2 not in valid_dates:
+								continue
+							sl_nm2 = _match_slot_to_active(item2.get("meal_slot"), completely_missed_slots)
+							if not sl_nm2 or (p_dt2, sl_nm2) in saved_pairs_ai:
+								continue
+							if only_empty_slots and (p_dt2, sl_nm2) in existing_filled_pairs:
+								continue
+							d_ids_p2, add_c2 = _resolve_plan_dish_ids(item2.get("dishes") or [], sl_nm2)
+							new_bank_n += add_c2
+							if d_ids_p2:
+								upsert_menu_plan_slot(
+									connect_db_fn,
+									plan_date=p_dt2,
+									meal_slot=sl_nm2,
+									dish_ids=d_ids_p2,
+									planned_portions=eff_p if eff_p > 0 else None,
+									sync_to_diabetes=sync_to_diabetes,
+								)
+								saved_pairs_ai.add((p_dt2, sl_nm2))
+								saved_n += 1
+
+				# Hala boş kalan (tarih, öğün) çiftlerini Yemekler Bankasından öğün tipine göre tamamla
+				refreshed_dishes = get_all_dishes(connect_db_fn)
+				if refreshed_dishes:
+					ai_dates_touched = {dt for dt, _ in saved_pairs_ai}
+					fill_step = 0
+					for req_dt, req_sl in required_pairs:
+						if (req_dt, req_sl) in saved_pairs_ai or req_dt not in ai_dates_touched:
+							continue
+						sl_rule_txt = ""
+						if isinstance(slot_rules, dict):
+							for sk, sv in slot_rules.items():
+								if _tr_fold(sk) == _tr_fold(req_sl):
+									sl_rule_txt = str(sv or "")
+									break
+						fallback_ids = _pick_bank_dishes_for_slot(
+							refreshed_dishes,
+							req_sl,
+							fill_step,
+							rule_text=f"{custom_instruction}\n{sl_rule_txt}",
+						)
+						fill_step += 1
+						if fallback_ids:
+							upsert_menu_plan_slot(
+								connect_db_fn,
+								plan_date=req_dt,
+								meal_slot=req_sl,
+								dish_ids=fallback_ids,
+								planned_portions=eff_p if eff_p > 0 else None,
+								sync_to_diabetes=sync_to_diabetes,
+							)
+							saved_pairs_ai.add((req_dt, req_sl))
+							saved_n += 1
+
 			if saved_n > 0:
 				return {
 					"ok": True,
@@ -2662,7 +3045,8 @@ def auto_plan_menu_from_dishes_bank(
 					"saved_slots": saved_n,
 					"new_dishes": new_bank_n,
 				}
-			return {"ok": False, "error": "AI yanıtından geçerli gün eşleşmesi çıkarılamadı.", "saved_slots": 0}
+			if not bank_only:
+				return {"ok": False, "error": "AI yanıtından geçerli gün/öğün eşleşmesi çıkarılamadı.", "saved_slots": 0}
 		if not dishes:
 			return {"ok": False, "error": str((res_gm or {}).get("error") or "AI menü oluşturamadı."), "saved_slots": 0}
 
@@ -2674,53 +3058,32 @@ def auto_plan_menu_from_dishes_bank(
 			"saved_slots": 0,
 		}
 
-	by_cat: dict[str, list[int]] = {}
-	for d in dishes:
-		by_cat.setdefault(str(d.get("category") or "Ana Yemek"), []).append(int(d["id"]))
-	all_ids = [int(d["id"]) for d in dishes]
 	saved_n = 0
 	step_i = 0
-	for w in target_workdays:
-		p_dt = w["date_iso"]
-		for sl in active_slots:
-			sf = _tr_fold(sl)
-			chosen: list[int] = []
-			if any(k in sf for k in ("kahvalti", "sahur")) and by_cat.get("Kahvaltılık"):
-				k_pool = by_cat["Kahvaltılık"]
-				for off in range(min(3, len(k_pool))):
-					did = k_pool[(step_i + off) % len(k_pool)]
-					if did not in chosen:
-						chosen.append(did)
-				if by_cat.get("İçecek"):
-					chosen.append(by_cat["İçecek"][step_i % len(by_cat["İçecek"])])
-			else:
-				for cat_key in ("Çorba", "Ana Yemek", "Pilav / Makarna / Börek"):
-					pool = by_cat.get(cat_key) or []
-					if pool:
-						did = pool[step_i % len(pool)]
-						if did not in chosen:
-							chosen.append(did)
-				side_pool = (by_cat.get("Salata / Meze / Yoğurt") or []) + (by_cat.get("Tatlı / Meyve") or []) + (by_cat.get("İçecek") or [])
-				if side_pool:
-					did_s = side_pool[step_i % len(side_pool)]
-					if did_s not in chosen:
-						chosen.append(did_s)
-			if not chosen and all_ids:
-				for off in range(min(3, len(all_ids))):
-					did = all_ids[(step_i + off) % len(all_ids)]
-					if did not in chosen:
-						chosen.append(did)
-			if chosen:
-				upsert_menu_plan_slot(
-					connect_db_fn,
-					plan_date=p_dt,
-					meal_slot=sl,
-					dish_ids=chosen,
-					planned_portions=eff_p if eff_p > 0 else None,
-					sync_to_diabetes=sync_to_diabetes,
-				)
-				saved_n += 1
-			step_i += 1
+	for p_dt, sl in required_pairs:
+		sl_rule_txt = ""
+		if isinstance(slot_rules, dict):
+			for sk, sv in slot_rules.items():
+				if _tr_fold(sk) == _tr_fold(sl):
+					sl_rule_txt = str(sv or "")
+					break
+		chosen = _pick_bank_dishes_for_slot(
+			dishes,
+			sl,
+			step_i,
+			rule_text=f"{custom_instruction}\n{sl_rule_txt}",
+		)
+		if chosen:
+			upsert_menu_plan_slot(
+				connect_db_fn,
+				plan_date=p_dt,
+				meal_slot=sl,
+				dish_ids=chosen,
+				planned_portions=eff_p if eff_p > 0 else None,
+				sync_to_diabetes=sync_to_diabetes,
+			)
+			saved_n += 1
+		step_i += 1
 	return {"ok": True, "mode": "bank_rotation", "model": "Yemekler Bankası Akıllı Rotasyon", "saved_slots": saved_n, "new_dishes": 0}
 
 
@@ -10029,6 +10392,130 @@ def _render_menu_shopping_calculator_section(
 		ui.dataframe(pd.DataFrame(shop_res["items"]), hide_index=True, use_container_width=True)
 
 
+def _slot_rule_widget_key(slot_name: str) -> str:
+	slug = re.sub(r"[^a-z0-9]+", "_", _tr_fold(str(slot_name or ""))).strip("_")
+	return f"caf_ai_rule_sl_{slug or 'slot'}"
+
+
+@ui.dialog("⚙️ AI Otomatik Menü Planlama Kuralları", width="large")
+def open_ai_auto_plan_rules_dialog(
+	ctx_api: dict[str, Any],
+	app_cfg: dict[str, str],
+	active_slots: list[str],
+	avail_slots: list[str],
+) -> None:
+	"""`✨ AI Otomatik Planla` düğmesinin tüm öğünleri hazırlarken uyacağı genel ve öğün bazlı kuralları yöneten pencere."""
+	connect_db_fn = ctx_api["connect_db"]
+	save_cfg_fn = ctx_api.get("save_app_settings")
+	live_cfg = {**(app_cfg or {}), **_load_app_cfg_from_db(connect_db_fn)}
+	rules_now = parse_ai_auto_plan_rules(live_cfg)
+
+	slot_pool = list(dict.fromkeys([*(active_slots or []), *(avail_slots or [])]))
+	saved_slot_folds = {_tr_fold(k): v for k, v in (rules_now.get("slot_rules") or {}).items()}
+
+	fp_sig = json.dumps(rules_now, ensure_ascii=False, sort_keys=True)
+	if ui.session_state.get("caf_ai_rules_dlg_fp") != fp_sig:
+		ui.session_state["caf_ai_rules_dlg_fp"] = fp_sig
+		ui.session_state["caf_ai_rule_general_inp"] = rules_now["general_rules"]
+		ui.session_state["caf_ai_rule_only_empty"] = bool(rules_now["only_empty_slots"])
+		ui.session_state["caf_ai_rule_bank_only"] = bool(rules_now["bank_only"])
+		for sl_nm in slot_pool:
+			ui.session_state[_slot_rule_widget_key(sl_nm)] = saved_slot_folds.get(_tr_fold(sl_nm), "")
+
+	ui.caption(
+		"💡 Buraya yazdığınız kurallar kalıcı olarak kaydedilir. **✨ AI Otomatik Planla** düğmesine bastığınızda "
+		"seçili tüm öğünler (sonradan eklediğiniz özel öğünler dahil) bu kurallara göre hazırlanır."
+	)
+
+	gen_val = ui.text_area(
+		"📋 Genel Menü Hazırlama Kuralları & Dikkat Edilecek Hususlar",
+		value=rules_now["general_rules"],
+		height=100,
+		key="caf_ai_rule_general_inp",
+		placeholder=(
+			"Örn: Haftada en az 2 gün etli yemek, 1 gün kurubaklagil, 1 gün tavuk olsun. "
+			"Cuma günleri sütlü tatlı verilsin. Kızartma ve işlenmiş şarküteri ürünü olmasın. "
+			"Yer fıstığı ve susam kesinlikle kullanılmasın..."
+		),
+	)
+
+	if slot_pool:
+		ui.markdown("**🍽️ Öğün Bazlı Özel Kurallar (İsteğe Bağlı)**")
+		ui.caption("Her öğünün (kahvaltı, öğle, ikindi, akşam veya eklediğiniz özel öğünler) nasıl hazırlanacağını ayrı ayrı belirtebilirsiniz.")
+		sl_cols = ui.columns(2)
+		slot_inputs: dict[str, str] = {}
+		for idx_s, sl_nm in enumerate(slot_pool):
+			is_act_badge = " (Aktif)" if sl_nm in (active_slots or []) else ""
+			sf_hint = _tr_fold(sl_nm)
+			if any(k in sf_hint for k in ("kahvalti", "sabah", "sahur")) and "ikindi" not in sf_hint:
+				ph_txt = "Örn: Peynir, zeytin, yumurta + süt veya ıhlamur olsun"
+			elif any(k in sf_hint for k in ("ikindi", "ara", "kusluk", "beslenme", "etut", "gece")):
+				ph_txt = "Örn: Mevsim meyvesi + ayran/süt veya ev yapımı poğaça/kek"
+			else:
+				ph_txt = "Örn: Çorba + Ana Yemek + Pilav/Makarna + Salata/Yoğurt"
+			with sl_cols[idx_s % 2]:
+				slot_inputs[sl_nm] = ui.text_input(
+					f"🍴 {sl_nm}{is_act_badge}",
+					value=saved_slot_folds.get(_tr_fold(sl_nm), ""),
+					placeholder=ph_txt,
+					key=_slot_rule_widget_key(sl_nm),
+				)
+	else:
+		slot_inputs = {}
+
+	opt_c1, opt_c2 = ui.columns(2)
+	with opt_c1:
+		only_empty_val = ui.checkbox(
+			"🛡️ Dolu öğünleri koru (yalnızca boş öğünlere yemek gir)",
+			value=bool(rules_now["only_empty_slots"]),
+			key="caf_ai_rule_only_empty",
+			help="Açık olduğunda daha önce yemek girilmiş öğünlere dokunulmaz; yalnızca sonradan eklenen veya boş kalan öğünler doldurulur.",
+		)
+	with opt_c2:
+		bank_only_val = ui.checkbox(
+			"📚 Yalnızca Yemekler Bankasındaki yemekleri kullan",
+			value=bool(rules_now["bank_only"]),
+			key="caf_ai_rule_bank_only",
+			help="Açık olduğunda AI yeni yemek adı önermez; sadece Yemekler Bankasında kayıtlı mevcut yemeklerden seçim yapar.",
+		)
+
+	btn_c1, btn_c2, btn_c3 = ui.columns([1.4, 1.0, 0.8])
+	with btn_c1:
+		if ui.button("💾 Kuralları Kaydet", type="primary", use_container_width=True, key="caf_btn_save_ai_plan_rules"):
+			save_ai_auto_plan_rules(
+				connect_db_fn,
+				save_cfg_fn,
+				{
+					"general_rules": gen_val,
+					"slot_rules": slot_inputs,
+					"only_empty_slots": only_empty_val,
+					"bank_only": bank_only_val,
+				},
+			)
+			ui.session_state.pop("caf_ai_rules_dlg_fp", None)
+			if callable(ctx_api.get("clear_all_data_caches")):
+				ctx_api["clear_all_data_caches"]()
+			ui.session_state["caf_autosave_notice"] = "✅ AI otomatik menü planlama kuralları kaydedildi."
+			ui.close_dialog()
+			ui.rerun()
+	with btn_c2:
+		if ui.button("🧹 Kuralları Temizle", type="secondary", use_container_width=True, key="caf_btn_clear_ai_plan_rules"):
+			save_ai_auto_plan_rules(
+				connect_db_fn,
+				save_cfg_fn,
+				{"general_rules": "", "slot_rules": {}, "only_empty_slots": False, "bank_only": False},
+			)
+			ui.session_state.pop("caf_ai_rules_dlg_fp", None)
+			if callable(ctx_api.get("clear_all_data_caches")):
+				ctx_api["clear_all_data_caches"]()
+			ui.session_state["caf_autosave_notice"] = "🧹 AI menü planlama kuralları sıfırlandı."
+			ui.close_dialog()
+			ui.rerun()
+	with btn_c3:
+		if ui.button("✖ Kapat", use_container_width=True, key="caf_btn_close_ai_plan_rules"):
+			ui.close_dialog()
+
+
 def _render_tab_menu_planner(
 	ctx_api: dict[str, Any],
 	sel_ym: str,
@@ -10037,6 +10524,7 @@ def _render_tab_menu_planner(
 ) -> None:
 	connect_db_fn = ctx_api["connect_db"]
 	save_cfg_fn = ctx_api.get("save_app_settings")
+	app_cfg = {**(app_cfg or {}), **_load_app_cfg_from_db(connect_db_fn)}
 	if month_options is None:
 		month_options, _ = _month_options(connect_db_fn)
 	ui.session_state["caf_global_sel_ym"] = sel_ym
@@ -10334,7 +10822,10 @@ def _render_tab_menu_planner(
 	# ALT SEKME 1: HAFTALIK MENÜ PLANLA (OTOMATİK KAYIT & SAĞ TIK DÜZENLEME)
 	# =========================================================================
 	with mp_tabs[0]:
-		bar_c1, bar_c2, bar_c3, bar_c4, bar_c5, bar_c6, bar_c7 = ui.columns([0.92, 1.52, 0.92, 0.90, 1.25, 1.00, 0.92], vertical_alignment="bottom")
+		ai_rules_cfg = parse_ai_auto_plan_rules(app_cfg)
+		bar_c1, bar_c2, bar_c3, bar_c4, bar_c5, bar_c5_cfg, bar_c6, bar_c7 = ui.columns(
+			[0.88, 1.44, 0.88, 0.86, 1.22, 0.44, 0.96, 0.88], vertical_alignment="bottom"
+		)
 		with bar_c1:
 			if ui.button(
 				"◀ Önceki Hafta",
@@ -10379,11 +10870,16 @@ def _render_tab_menu_planner(
 				type="primary",
 				use_container_width=True,
 				key="caf_btn_oneclick_ai_wk",
-				help="Yemekler Bankasındaki yemekleri inceleyerek seçili haftanın menüsünü tek tıkla dengeli biçimde oluşturur ve otomatik kaydeder.",
+				help=(
+					"Yemekler Bankasındaki yemekleri ve ⚙️ planlama kurallarınızı dikkate alarak "
+					"seçili haftadaki TÜM aktif öğünleri tek tıkla dengeli biçimde oluşturur ve otomatik kaydeder."
+				),
 			):
 				wk_workdays = [d for d in weeks[wk_idx] if d.get("is_workday")] or list(weeks[wk_idx])
 				cur_def_p = max(1, int(ui.session_state.get("caf_def_portions_inp") or default_portions))
-				with ui.spinner("Yemekler Bankası inceleniyor ve haftalık dengeli menü oluşturuluyor..."):
+				live_rules = parse_ai_auto_plan_rules({**app_cfg, **_load_app_cfg_from_db(connect_db_fn)})
+				compiled_rules_inst = build_ai_auto_plan_instruction(live_rules, active_slots=active_slots)
+				with ui.spinner("Yemekler Bankası ve kurallarınız inceleniyor, tüm öğünler için dengeli menü oluşturuluyor..."):
 					res_ap = auto_plan_menu_from_dishes_bank(
 						connect_db_fn,
 						year_month=sel_ym,
@@ -10394,7 +10890,11 @@ def _render_tab_menu_planner(
 						model=model,
 						planned_portions=0,
 						sync_to_diabetes=auto_sync_diab,
+						custom_instruction=compiled_rules_inst,
 						kcal_band=kcal_band_tuple,
+						only_empty_slots=bool(live_rules.get("only_empty_slots")),
+						bank_only=bool(live_rules.get("bank_only")),
+						slot_rules=live_rules.get("slot_rules") or {},
 					)
 				if res_ap.get("ok"):
 					for d_clr in wk_workdays:
@@ -10402,12 +10902,28 @@ def _render_tab_menu_planner(
 							ui.session_state.pop(f"caf_ms_{d_clr['date_iso']}_{sl_clr}", None)
 							ui.session_state.pop(f"caf_ex_{d_clr['date_iso']}_{sl_clr}", None)
 					extra_b = f" · +{res_ap['new_dishes']} yeni yemek bankaya eklendi" if res_ap.get("new_dishes") else ""
+					rule_b = " · ⚙️ Kurallar uygulandı" if live_rules.get("has_active_rules") else ""
 					ui.session_state["caf_autosave_notice"] = (
-						f"✨ {wk_labels[wk_idx]} için {res_ap['saved_slots']} öğün ({res_ap['model']}) otomatik planlandı ({cur_def_p} kişilik){extra_b}."
+						f"✨ {wk_labels[wk_idx]} için {res_ap['saved_slots']} öğün ({res_ap['model']}) otomatik planlandı ({cur_def_p} kişilik){extra_b}{rule_b}."
 					)
 					ui.rerun()
 				else:
 					ui.error(str(res_ap.get("error") or "Otomatik planlama tamamlanamadı."))
+		with bar_c5_cfg:
+			rules_btn_lbl = "⚙️●" if ai_rules_cfg["has_active_rules"] else "⚙️"
+			rules_btn_help = (
+				"⚙️ AI Planlama Kuralları (Aktif kural kayıtlı — düzenlemek için tıklayın)"
+				if ai_rules_cfg["has_active_rules"]
+				else "⚙️ Öğünler hazırlanırken dikkat edilecek kuralları belirlemek için tıklayın"
+			)
+			if ui.button(
+				rules_btn_lbl,
+				type="secondary",
+				use_container_width=True,
+				key="caf_btn_ai_plan_rules_dlg",
+				help=rules_btn_help,
+			):
+				open_ai_auto_plan_rules_dialog(ctx_api, app_cfg, active_slots, avail_slots)
 		with bar_c6:
 			if wk_idx > 0 and ui.button("📋 Önceki Haftadan", type="secondary", use_container_width=True, key="caf_btn_copy_prev_wk"):
 				pairs = [(s["date_iso"], t["date_iso"]) for s, t in zip(weeks[wk_idx - 1], weeks[wk_idx])]
@@ -10935,14 +11451,18 @@ def _render_tab_menu_planner(
 							key="caf_ai_max_plate_tl",
 						)
 					if ui.button("✨ İş Günlerine AI Menü Tasarla (Önizlemeli)", type="primary", use_container_width=True, key="caf_btn_ai_gen_menu"):
-						planned_dates_set = {dt for (dt, sl) in plans.keys() if sl in active_slots}
+						fully_planned_dates_set = {
+							w["date_iso"]
+							for w in workdays
+							if active_slots and all(plans.get((w["date_iso"], sl), {}).get("dish_ids") for sl in active_slots)
+						}
 						target_wds = (
-							[w for w in workdays if w["date_iso"] not in planned_dates_set]
+							[w for w in workdays if w["date_iso"] not in fully_planned_dates_set]
 							if ai_only_empty
 							else list(workdays)
 						)
 						if not target_wds:
-							ui.info("Seçili ayda doldurulacak boş iş günü kalmadı.")
+							ui.info("Seçili ayda doldurulacak boş iş günü / öğün kalmadı.")
 						else:
 							bank_compact = [
 								{"id": d["id"], "name": d["name"], "category": d["category"], "kcal": d["total_kcal"], "allergens": d.get("allergens") or []}
@@ -10951,7 +11471,10 @@ def _render_tab_menu_planner(
 							existing_ctx = [
 								{"date": r["plan_date"], "slot": r["meal_slot"], "dishes": r.get("dish_names") or []}
 								for r in plans.values()
+								if r.get("dish_names")
 							] if ai_only_empty else None
+							saved_rules_inst = build_ai_auto_plan_instruction(parse_ai_auto_plan_rules(app_cfg), active_slots=active_slots)
+							merged_ai_inst = "\n".join(x for x in (saved_rules_inst, str(ai_menu_inst or "").strip()) if x).strip()
 							with ui.spinner("Gemini AI mevsimsel ve besin dengeli menü oluşturuyor..."):
 								ok_gm, res_gm, used_gm = gai.generate_monthly_cafeteria_menu_with_gemini(
 									api_key=api_key,
@@ -10960,12 +11483,25 @@ def _render_tab_menu_planner(
 									workdays_list=[{"date": w["date_iso"], "weekday": w["weekday_name"]} for w in target_wds],
 									meal_slots=active_slots,
 									available_dishes=bank_compact,
-									custom_instruction=ai_menu_inst,
+									custom_instruction=merged_ai_inst,
 									existing_plans_context=existing_ctx,
 									max_plate_budget_tl=float(ai_max_budget or 0.0),
 								)
 							if ok_gm and res_gm.get("plans"):
-								ui.session_state["caf_ai_menu_preview"] = {"plans": res_gm["plans"], "note": f"{len(res_gm['plans'])} öğün planı ({used_gm}) hazırlandı."}
+								filtered_plans = [
+									pl_item for pl_item in res_gm["plans"]
+									if not (
+										ai_only_empty
+										and plans.get(
+											(
+												str(pl_item.get("plan_date") or "")[:10],
+												_match_slot_to_active(pl_item.get("meal_slot"), active_slots) or str(pl_item.get("meal_slot") or ""),
+											),
+											{},
+										).get("dish_ids")
+									)
+								]
+								ui.session_state["caf_ai_menu_preview"] = {"plans": filtered_plans or res_gm["plans"], "note": f"{len(filtered_plans or res_gm['plans'])} öğün planı ({used_gm}) hazırlandı."}
 							else:
 								ui.error(f"AI menü hatası: {(res_gm or {}).get('error', 'Yanıt alınamadı')}")
 
@@ -11059,7 +11595,7 @@ def _render_tab_menu_planner(
 						applied_n = 0
 						for item in prev_m["plans"]:
 							p_dt = str(item.get("plan_date") or "")[:10]
-							sl_nm = str(item.get("meal_slot") or active_slots[0])
+							sl_nm = _match_slot_to_active(item.get("meal_slot"), active_slots) or str(item.get("meal_slot") or active_slots[0])
 							d_ids_p: list[int] = []
 							cust_p: list[dict[str, Any]] = []
 							for raw_dnm in (item.get("dishes") or []):
@@ -11097,6 +11633,8 @@ def _render_tab_menu_planner(
 									custom_items=cust_p,
 									sync_to_diabetes=auto_sync_diab,
 								)
+								ui.session_state.pop(f"caf_ms_{p_dt}_{sl_nm}", None)
+								ui.session_state.pop(f"caf_ex_{p_dt}_{sl_nm}", None)
 								applied_n += 1
 						ui.session_state.pop("caf_ai_menu_preview", None)
 						ui.success(f"✅ {applied_n} öğün planı kaydedildi.")

@@ -1690,6 +1690,7 @@ class TestCafeteriaModule(unittest.TestCase):
         self.assertAlmostEqual(reloaded_by_nm["Salça"]["line_total"], 750.0, places=2)
 
         # Re-open and click "Ödendi İşaretle" in dialog
+        revir_ui.run_action_headless(purch_tab, {"action": "click", "key": "caf_btn_open_saved_invs_dlg"})
         revir_ui.run_action_headless(purch_tab, {"action": "change", "key": "caf_purch_st_flt", "value": 0})
         revir_ui.run_action_headless(
             purch_tab,
@@ -2166,6 +2167,8 @@ Miktar | Malın Cinsi | Fiyat | Tutar
         revir_ui.run_action_headless(purch_tab, {"action": "click", "key": "caf_btn_open_add_inv_dlg"})
         revir_ui.run_action_headless(purch_tab, {"action": "change", "key": "caf_ai_inv_txt", "value": pasted_sep + "\n\n" + pasted_oct})
         out_parse = revir_ui.run_action_headless(purch_tab, {"action": "click", "key": "caf_btn_ai_parse_inv"})
+        if not out_parse.get("dialog_html"):
+            out_parse = revir_ui.run_action_headless(purch_tab, {"action": "click", "key": "caf_btn_open_add_inv_dlg"})
         self.assertIn("2 fatura", str(out_parse.get("dialog_html") or ""))
         revir_ui.run_action_headless(purch_tab, {"action": "click", "key": "caf_btn_save_parsed_queue"})
         revir_ui.run_action_headless(purch_tab, {"action": "close_dialog", "all": True})
@@ -3097,6 +3100,154 @@ MİKTAR | BİRİM | MALIN CİNSİ | FİYAT | TUTAR
         self.assertNotIn("Harici Veri Kaynağı", fl_html)
         self.assertIn("revir-suggest-dropdown", fl_html)
         self.assertIn("data-suggestions=", fl_html)
+
+    def test_multi_slot_custom_meals_auto_plan_and_rules_dialog(self):
+        # Seed dishes across categories (Kahvaltılık, Çorba, Ana Yemek, Pilav, Tatlı/Meyve, İçecek)
+        d_peynir = caf.upsert_dish_with_ingredients(
+            self.connect, name="Beyaz Peynir & Zeytin", category="Kahvaltılık",
+            ingredients=[{"ingredient_name": "Peynir", "amount": 60, "unit": "g", "kcal_portion": 180, "carbs_portion_g": 2}],
+        )
+        d_corba = caf.upsert_dish_with_ingredients(
+            self.connect, name="Mercimek Çorbası", category="Çorba",
+            ingredients=[{"ingredient_name": "Mercimek", "amount": 50, "unit": "g", "kcal_portion": 170, "carbs_portion_g": 24}],
+        )
+        d_nohut = caf.upsert_dish_with_ingredients(
+            self.connect, name="Etli Nohut", category="Ana Yemek",
+            ingredients=[{"ingredient_name": "Nohut", "amount": 90, "unit": "g", "kcal_portion": 340, "carbs_portion_g": 32}],
+        )
+        d_kizartma = caf.upsert_dish_with_ingredients(
+            self.connect, name="Patates Kızartması", category="Ana Yemek",
+            ingredients=[{"ingredient_name": "Patates", "amount": 120, "unit": "g", "kcal_portion": 390, "carbs_portion_g": 42}],
+        )
+        d_pilav = caf.upsert_dish_with_ingredients(
+            self.connect, name="Bulgur Pilavı", category="Pilav / Makarna / Börek",
+            ingredients=[{"ingredient_name": "Bulgur", "amount": 70, "unit": "g", "kcal_portion": 240, "carbs_portion_g": 44}],
+        )
+        d_elma = caf.upsert_dish_with_ingredients(
+            self.connect, name="Mevsim Elması", category="Tatlı / Meyve",
+            ingredients=[{"ingredient_name": "Elma", "amount": 150, "unit": "g", "kcal_portion": 80, "carbs_portion_g": 20}],
+        )
+        d_sut = caf.upsert_dish_with_ingredients(
+            self.connect, name="Günlük Süt", category="İçecek",
+            ingredients=[{"ingredient_name": "Süt", "amount": 200, "unit": "ml", "kcal_portion": 120, "carbs_portion_g": 10}],
+        )
+        self.assertTrue(all(x > 0 for x in (d_peynir, d_corba, d_nohut, d_kizartma, d_pilav, d_elma, d_sut)))
+
+        # Add custom meal slot "Gece Etüdü" and activate 4 slots total
+        res_add = caf.add_custom_meal_slot(
+            self.connect, persantil.save_app_settings, persantil.get_app_settings(),
+            "Gece Etüdü", meal_time="20:30 - 20:50", activate=True,
+        )
+        self.assertTrue(res_add["ok"])
+        four_slots = ["Sabah Kahvaltısı", "Öğle Yemeği", "İkindi Ara Öğünü", "Gece Etüdü"]
+        persantil.save_app_settings({"cafeteria_active_meal_slots": ",".join(four_slots), "cafeteria_meals_per_day": "4"})
+
+        ctx_ai = {
+            "connect_db": self.connect,
+            "get_app_settings": persantil.get_app_settings,
+            "save_app_settings": persantil.save_app_settings,
+            "clear_all_data_caches": persantil.clear_all_data_caches,
+            "mask_kvkk_value": persantil.mask_kvkk_value,
+            "_get_active_gemini_config": lambda: (True, "test-api-key", "gemini-3-flash-preview"),
+        }
+        mp_fn = lambda: caf._render_tab_menu_planner(ctx_ai, "2026-11", persantil.get_app_settings())
+        revir_ui.reset_session()
+        out0 = revir_ui.run_action_headless(mp_fn, {"action": "render"})
+        self.assertIn("caf_btn_ai_plan_rules_dlg", out0["main_html"])
+
+        # 1. Open ⚙️ AI Planning Rules popup, write general + slot rules, and save
+        out_dlg = revir_ui.run_action_headless(mp_fn, {"action": "click", "key": "caf_btn_ai_plan_rules_dlg"})
+        dlg_html = str(out_dlg.get("dialog_html") or "")
+        self.assertIn("Genel Menü Hazırlama Kuralları", dlg_html)
+        self.assertIn("caf_ai_rule_general_inp", dlg_html)
+        self.assertIn("caf_ai_rule_sl_gece_etudu", dlg_html)
+
+        revir_ui.run_action_headless(mp_fn, {
+            "action": "change",
+            "key": "caf_ai_rule_general_inp",
+            "value": "Kızartma olmasın, haftada en az 2 kez kurubaklagil verilsin.",
+        })
+        revir_ui.run_action_headless(mp_fn, {
+            "action": "change",
+            "key": "caf_ai_rule_sl_gece_etudu",
+            "value": "Sadece süt ve mevsim meyvesi verilsin.",
+        })
+        revir_ui.run_action_headless(mp_fn, {"action": "change", "key": "caf_ai_rule_bank_only", "value": True})
+        out_saved_rules = revir_ui.run_action_headless(mp_fn, {"action": "click", "key": "caf_btn_save_ai_plan_rules"})
+        self.assertIn("⚙️●", out_saved_rules["main_html"])
+
+        saved_rules_parsed = caf.parse_ai_auto_plan_rules(persantil.get_app_settings())
+        self.assertIn("Kızartma olmasın", saved_rules_parsed["general_rules"])
+        self.assertEqual(saved_rules_parsed["slot_rules"].get("Gece Etüdü"), "Sadece süt ve mevsim meyvesi verilsin.")
+        self.assertTrue(saved_rules_parsed["bank_only"])
+
+        # 2. Click ✨ AI Otomatik Planla when AI returns partial slots on call 1 -> all 4 slots must get populated!
+        captured_prompts: list[str] = []
+
+        def _fake_gemini(prompt, **_kw):
+            captured_prompts.append(prompt)
+            if len(captured_prompts) == 1:
+                # Simulate AI returning only Lunch + Ikindi with shorthand slot name on 2026-11-02 & 2026-11-03
+                return True, json.dumps({
+                    "plans": [
+                        {"plan_date": "2026-11-02", "meal_slot": "Öğle Yemeği", "dishes": [{"name": "Mercimek Çorbası"}, {"name": "Etli Nohut"}, {"name": "Bulgur Pilavı"}]},
+                        {"plan_date": "2026-11-02", "meal_slot": "İkindi", "dishes": [{"name": "Mevsim Elması"}, {"name": "Günlük Süt"}]},
+                        {"plan_date": "2026-11-03", "meal_slot": "Öğle Yemeği", "dishes": [{"name": "Mercimek Çorbası"}, {"name": "Etli Nohut"}]},
+                    ]
+                }, ensure_ascii=False), "gemini-3-flash-preview"
+            # Follow-up call for missed slots ("Sabah Kahvaltısı", "Gece Etüdü")
+            return True, json.dumps({
+                "plans": [
+                    {"plan_date": "2026-11-02", "meal_slot": "Sabah Kahvaltısı", "dishes": [{"name": "Beyaz Peynir & Zeytin"}, {"name": "Günlük Süt"}]},
+                    {"plan_date": "2026-11-02", "meal_slot": "gece etudu", "dishes": [{"name": "Günlük Süt"}, {"name": "Mevsim Elması"}]},
+                ]
+            }, ensure_ascii=False), "gemini-3-flash-preview"
+
+        with mock.patch.object(gemini_assistant, "call_gemini", side_effect=_fake_gemini):
+            revir_ui.run_action_headless(mp_fn, {"action": "click", "key": "caf_btn_oneclick_ai_wk"})
+
+        self.assertGreaterEqual(len(captured_prompts), 2)
+        self.assertIn("KULLANICININ ZORUNLU PLANLAMA KURALLARI", captured_prompts[0])
+        self.assertIn("Kızartma olmasın", captured_prompts[0])
+        self.assertIn("Gece Etüdü", captured_prompts[0])
+        self.assertIn("Sadece süt ve mevsim meyvesi verilsin.", captured_prompts[0])
+
+        plans_nov = caf.get_menu_plans_for_month(self.connect, "2026-11")
+        for sl_expect in four_slots:
+            self.assertIn(("2026-11-02", sl_expect), plans_nov, f"Missing slot on 2026-11-02: {sl_expect}")
+            self.assertGreater(len(plans_nov[("2026-11-02", sl_expect)]["dish_ids"]), 0)
+            # Also 2026-11-03 had Öğle Yemeği from AI and its remaining slots backfilled from bank without "Patates Kızartması"
+            self.assertIn(("2026-11-03", sl_expect), plans_nov, f"Missing slot on 2026-11-03: {sl_expect}")
+            self.assertNotIn("Patates Kızartması", plans_nov[("2026-11-03", sl_expect)]["dish_names"])
+        # Verify "Öğle Yemeği" on 2026-11-02 was NOT overwritten by "İkindi" or "gece etudu"
+        self.assertIn("Etli Nohut", plans_nov[("2026-11-02", "Öğle Yemeği")]["dish_names"])
+        self.assertIn("Günlük Süt", plans_nov[("2026-11-02", "Gece Etüdü")]["dish_names"])
+
+        # 3. Verify "only_empty_slots=True" keeps existing meals untouched while filling newly added empty meal slots
+        caf.upsert_menu_plan_slot(self.connect, plan_date="2026-11-09", meal_slot="Öğle Yemeği", dish_ids=[d_nohut])
+        caf.save_ai_auto_plan_rules(self.connect, persantil.save_app_settings, {
+            "general_rules": "Kızartma olmasın",
+            "slot_rules": {},
+            "only_empty_slots": True,
+            "bank_only": True,
+        })
+        wk2_days = [w for w in caf.get_month_workdays_info(self.connect, "2026-11") if w["date_iso"] == "2026-11-09"]
+        res_offline = caf.auto_plan_menu_from_dishes_bank(
+            self.connect,
+            year_month="2026-11",
+            target_workdays=wk2_days,
+            active_slots=four_slots,
+            is_ai_on=False,
+            only_empty_slots=True,
+            bank_only=True,
+            custom_instruction="Kızartma olmasın",
+        )
+        self.assertTrue(res_offline["ok"])
+        self.assertEqual(res_offline["saved_slots"], 3)
+        plans_nov2 = caf.get_menu_plans_for_month(self.connect, "2026-11")
+        self.assertEqual(plans_nov2[("2026-11-09", "Öğle Yemeği")]["dish_ids"], [d_nohut])
+        for extra_sl in ("Sabah Kahvaltısı", "İkindi Ara Öğünü", "Gece Etüdü"):
+            self.assertTrue(plans_nov2[("2026-11-09", extra_sl)]["dish_ids"])
 
 
 if __name__ == "__main__":

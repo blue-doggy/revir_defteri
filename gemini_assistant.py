@@ -3234,47 +3234,77 @@ def generate_monthly_cafeteria_menu_with_gemini(
 	except Exception:
 		mm_num = 10
 	season_hint = SEASONAL_TR_MENU_HINTS.get(mm_num, "")
+	slots_clean = [str(s).strip() for s in (meal_slots or []) if str(s).strip()] or ["Öğle Yemeği"]
+	wd_slice = list(workdays_list[:26])
+	wd_dates_only = [str(w.get("date") if isinstance(w, dict) else w or "")[:10] for w in wd_slice]
 	budget_line = f"\n[TABAK BAŞI BÜTÇE TAVANI]: En fazla ~{max_plate_budget_tl:g} ₺/porsiyon (ekonomik ve besleyici denge kur)." if max_plate_budget_tl > 0 else ""
 	existing_line = (
-		f"\n[AYDA ZATEN PLANLANMIŞ DİĞER GÜNLER (Ardışık tekrara düşmemek için dikkate al, bu tarihleri çıktıya tekrar yazma)]: {json.dumps(existing_plans_context[:25], ensure_ascii=False)}"
+		f"\n[AYDA ZATEN PLANLANMIŞ MEVCUT ÖĞÜNLER (Ardışık/aynı gün tekrarına düşmemek için dikkate al, zaten dolu olan bu tarih+öğün çiftlerini aynen koru veya tekrara düşme)]: {json.dumps(existing_plans_context[:35], ensure_ascii=False)}"
 		if existing_plans_context
 		else ""
 	)
-	prompt = f"""Bir okul beslenme uzmanı olarak aşağıdaki iş günleri ve öğünler için dengeli, çeşitli ve çocuklar için sağlıklı Türkçe yemekhane menüsü oluştur.
-Öncelikle `[KAYITLI YEMEKLER BANKASI]` listesindeki yemek adlarını kullan; eksik çeşit gerekiyorsa uygun gerçekçi Türk okul yemeği isimleri ve tahmini kalori/karbonhidrat ekle.
+	user_rules_block = (
+		f"\n[KULLANICININ ZORUNLU PLANLAMA KURALLARI — EN YÜKSEK ÖNCELİKLE UYGULA]:\n{custom_instruction.strip()}"
+		if str(custom_instruction or "").strip()
+		else "\n[VARSAYILAN DENGE KURALI]: Her öğüne niteliğine uygun dengeli çeşit dağıt."
+	)
+	example_entries = [
+		{
+			"plan_date": wd_dates_only[0] if wd_dates_only else "YYYY-MM-DD",
+			"meal_slot": slots_clean[0],
+			"dishes": [
+				{"name": "Mercimek Çorbası", "kcal": 170, "carbs_g": 24, "allergen": ""},
+				{"name": "İzmir Köfte", "kcal": 320, "carbs_g": 18, "allergen": "Gluten (Buğday/Arpa)"},
+			],
+		}
+	]
+	for extra_sl in slots_clean[1:3]:
+		example_entries.append({
+			"plan_date": wd_dates_only[0] if wd_dates_only else "YYYY-MM-DD",
+			"meal_slot": extra_sl,
+			"dishes": [
+				{"name": "Mevsim Meyvesi", "kcal": 95, "carbs_g": 22, "allergen": ""},
+				{"name": "Ayran", "kcal": 75, "carbs_g": 6, "allergen": "Süt / Laktoz"},
+			],
+		})
+	example_json_str = json.dumps({"plans": example_entries}, ensure_ascii=False, indent=2)
+	expected_total = max(1, len(wd_slice) * len(slots_clean))
+	prompt = f"""Bir okul beslenme uzmanı olarak aşağıdaki iş günleri ve aktif öğünlerin TAMAMI için dengeli, çeşitli ve çocuklar için sağlıklı Türkçe yemekhane menüsü oluştur.
+Öncelikle `[KAYITLI YEMEKLER BANKASI]` listesindeki yemek adlarını kullan; aksi kullanıcı kurallarında yasaklanmadıkça eksik çeşit gerekiyorsa uygun gerçekçi Türk okul yemeği isimleri ve tahmini kalori/karbonhidrat ekle.
 Ardışık iş günlerinde aynı çorbayı veya aynı ana karbonhidratı (üst üste pirinç pilavı / hamur işi) tekrarlama; haftada en az 1-2 kez kurubaklagil ve mevsim sebzesi bulundur.
+
+[ZORUNLU ÇOKLU ÖĞÜN KURALI]:
+- `[PLANLANACAK İŞ GÜNLERİ]` listesindeki HER GÜN için, `[ÖĞÜN SLOTLARI]` listesindeki TÜM öğünlerin HER BİRİNE ayrı bir `"plans"` kaydı üretmek ZORUNDASIN ({len(wd_slice)} iş günü × {len(slots_clean)} öğün = toplam {expected_total} kayıt).
+- Hiçbir öğünü (standart veya özel eklenmiş öğünleri) kesinlikle atlama veya boş bırakma!
+- `"meal_slot"` alanına `[ÖĞÜN SLOTLARI]` listesindeki öğün adını BİREBİR aynı metinle yaz: {json.dumps(slots_clean, ensure_ascii=False)}
+- Öğün içeriğini öğünün doğasına göre kurgula:
+  * Kahvaltı / Sahur nitelikli öğünler: kahvaltılık çeşitleri (peynir, zeytin, yumurta, bal/pekmez, çorba/börek vb.) + süt/çay/içecek.
+  * Öğle / Akşam / İftar nitelikli ana öğünler: Çorba + Ana Yemek + Yardımcı Yemek (Pilav/Makarna/Börek) + Tamamlayıcı (Salata/Yoğurt/Cacık/Meyve/Tatlı).
+  * İkindi / Kuşluk / Ara Öğün / Etüt / Beslenme gibi ara veya özel öğünler: öğün adına ve kullanıcı kurallarına uygun besleyici ara öğün (meyve, süt/ayran/kefir, kuruyemiş, ev yapımı kek/poğaça/sandviç, hafif çorba vb.).
 
 [AY]: {year_month}
 [MEVSİMSEL ÜRÜN REHBERİ]: {season_hint}
-[ÖĞÜN SLOTLARI]: {json.dumps(meal_slots, ensure_ascii=False)}
-[PLANLANACAK İŞ GÜNLERİ]: {json.dumps(workdays_list[:26], ensure_ascii=False)}
-[KAYITLI YEMEKLER BANKASI]: {json.dumps(available_dishes[:70], ensure_ascii=False)}{budget_line}{existing_line}
-[ÖZEL TALİMAT]: {custom_instruction or 'Her öğüne niteliğine uygun (ör. öğle için çorba + ana yemek + yardımcı yemek + yoğurt/salata/meyve; kahvaltı/ara öğün için uygun kahvaltılık veya besleyici ara öğün) dengeli çeşit dağıt.'}
+[ÖĞÜN SLOTLARI]: {json.dumps(slots_clean, ensure_ascii=False)}
+[PLANLANACAK İŞ GÜNLERİ]: {json.dumps(wd_slice, ensure_ascii=False)}
+[KAYITLI YEMEKLER BANKASI]: {json.dumps(available_dishes[:85], ensure_ascii=False)}{budget_line}{existing_line}{user_rules_block}
 
-SADECE aşağıdaki JSON yapısını döndür:
-{{
-  "plans": [
-    {{
-      "plan_date": "YYYY-MM-DD",
-      "meal_slot": "{meal_slots[0] if meal_slots else 'Öğle Yemeği'}",
-      "dishes": [
-        {{"name": "Mercimek Çorbası", "kcal": 170, "carbs_g": 24, "allergen": ""}},
-        {{"name": "İzmir Köfte", "kcal": 320, "carbs_g": 18, "allergen": "Gluten (Buğday/Arpa)"}}
-      ]
-    }}
-  ]
-}}"""
+SADECE aşağıdaki JSON yapısını döndür (tüm iş günleri ve tüm öğünler için doldurulmuş olarak):
+{example_json_str}"""
 	ok, raw, used_m = call_gemini(
 		prompt,
 		api_key=api_key,
 		model=model,
 		expect_json=True,
 		temperature=0.3,
-		timeout=60.0,
+		timeout=75.0,
 		max_output_tokens=16384,
 	)
 	if not ok:
 		return False, {"error": raw}, used_m
+	parsed_any = _parse_json_value(raw)
+	norm_plans = _normalize_gemini_menu_plans(parsed_any, workdays_list=wd_dates_only, meal_slots=slots_clean)
+	if norm_plans:
+		return True, {"plans": norm_plans}, used_m
 	parsed = _parse_json_response(raw, list_key="plans")
 	if not parsed or not isinstance(parsed.get("plans"), list):
 		return False, {"error": "Aylık menü JSON çıktısı ayrıştırılamadı."}, used_m
@@ -3551,15 +3581,36 @@ def _normalize_gemini_menu_plans(
 		for cs in slots:
 			if _fold_tr_ascii(cs) == low:
 				return cs
-		if "ikindi" in low or "ara" in low or "kusluk" in low:
+		for cs in slots:
+			cl = _fold_tr_ascii(cs)
+			if low and cl and (low in cl or cl in low):
+				return cs
+		s_toks = [
+			t for t in re.split(r"[^a-z0-9]+", low)
+			if len(t) >= 3 and t not in ("ogun", "ogunu", "yemek", "yemegi", "menusu", "menu", "saati")
+		]
+		if s_toks:
 			for cs in slots:
 				cl = _fold_tr_ascii(cs)
-				if "ikindi" in cl or "ara" in cl or "kusluk" in cl:
+				if any(t in cl for t in s_toks):
+					return cs
+		if "ikindi" in low or "ara" in low or "kusluk" in low or "beslenme" in low or "etut" in low:
+			for cs in slots:
+				cl = _fold_tr_ascii(cs)
+				if any(tag in cl for tag in ("ikindi", "ara", "kusluk", "beslenme", "etut")):
 					return cs
 		elif "kahvalti" in low or "sabah" in low:
 			for cs in slots:
 				cl = _fold_tr_ascii(cs)
 				if ("kahvalti" in cl or "sabah" in cl) and "ikindi" not in cl:
+					return cs
+		elif "sahur" in low:
+			for cs in slots:
+				if "sahur" in _fold_tr_ascii(cs):
+					return cs
+		elif "iftar" in low:
+			for cs in slots:
+				if "iftar" in _fold_tr_ascii(cs):
 					return cs
 		elif "ogle" in low:
 			for cs in slots:
@@ -3651,12 +3702,15 @@ def _normalize_gemini_menu_plans(
 				norm_plans.append({"plan_date": dt_iso, "meal_slot": sl_nm, "dishes": ds})
 			continue
 
+		slot_fold_lookup = {_fold_tr_ascii(cs): cs for cs in slots}
 		for k, v in entry.items():
 			kl = _fold_tr_ascii(k)
-			if any(tag in kl for tag in ("kahvalti", "sabah", "ogle", "ikindi", "aksam")) and v:
+			if kl in ("plan_date", "date", "menu_date", "tarih", "day", "weekday", "notes", "note"):
+				continue
+			if (kl in slot_fold_lookup or any(tag in kl for tag in ("kahvalti", "sabah", "ogle", "ikindi", "aksam", "sahur", "iftar", "ara", "kusluk", "etut", "beslenme"))) and v:
 				ds = _norm_dishes(v)
 				if ds:
-					norm_plans.append({"plan_date": dt_iso, "meal_slot": _norm_slot(k), "dishes": ds})
+					norm_plans.append({"plan_date": dt_iso, "meal_slot": slot_fold_lookup.get(kl) or _norm_slot(k), "dishes": ds})
 
 	return norm_plans
 
