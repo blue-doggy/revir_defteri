@@ -1338,8 +1338,12 @@ class TestCafeteriaModule(unittest.TestCase):
         tab_fn = lambda: caf._render_tab_purchases_and_expenses(ctx_api, "2026-11", persantil.get_app_settings())
         out_init = revir_ui.run_action_headless(tab_fn, {"action": "render"})
         self.assertNotIn("Çalışma Zamanı Hatası", out_init["main_html"])
-        self.assertIn("Kayıtlı Faturalar", out_init["main_html"])
-        self.assertIn("FTR-1102", out_init["main_html"])
+        self.assertIn("caf_btn_open_add_inv_dlg", out_init["main_html"])
+        self.assertIn("caf_btn_open_saved_invs_dlg", out_init["main_html"])
+
+        out_saved_dlg = revir_ui.run_action_headless(tab_fn, {"action": "click", "key": "caf_btn_open_saved_invs_dlg"})
+        self.assertIn("Kayıtlı Faturalar", str(out_saved_dlg.get("dialog_html") or ""))
+        self.assertIn("FTR-1102", str(out_saved_dlg.get("dialog_html") or ""))
 
         out_open = revir_ui.run_action_headless(
             tab_fn,
@@ -1356,6 +1360,7 @@ class TestCafeteriaModule(unittest.TestCase):
 
         # Re-open fresh dialog cleanly to apply name/price edit, deletion, and new item addition
         revir_ui.run_action_headless(tab_fn, {"action": "close_dialog", "all": True})
+        revir_ui.run_action_headless(tab_fn, {"action": "click", "key": "caf_btn_open_saved_invs_dlg"})
         revir_ui.run_action_headless(
             tab_fn,
             {"action": "df_select", "key": "caf_invoices_list_tbl", "value": {"rows": [0], "cells": [[0, "Fatura No"]]}},
@@ -1377,7 +1382,7 @@ class TestCafeteriaModule(unittest.TestCase):
             revir_ui.run_action_headless(tab_fn, {"action": "data_editor", "key": "caf_dlg_i_items_editor", "value": mut})
 
         out_saved = revir_ui.run_action_headless(tab_fn, {"action": "click", "key": "caf_dlg_i_btn_save_inv"})
-        self.assertIsNone(out_saved.get("dialog_html"))
+        self.assertNotIn("caf_dlg_i_items_editor", str(out_saved.get("dialog_html") or ""))
 
         updated = caf.get_purchase_by_id(self.connect, pid_nov)
         self.assertIsNotNone(updated)
@@ -1644,15 +1649,18 @@ class TestCafeteriaModule(unittest.TestCase):
         purch_tab = lambda: caf._render_tab_purchases_and_expenses(ctx_api, "2026-11", school_meta)
         out_p = revir_ui.run_action_headless(purch_tab, {"action": "render"})
         self.assertNotIn("Çalışma Zamanı Hatası", out_p["main_html"])
-        self.assertIn("Resmi Fatura Excel Şablonu İndir", out_p["main_html"])
-        self.assertIn("FTR-2026-77", out_p["main_html"])
-        self.assertIn("Birim:", out_p["main_html"])
+        out_add = revir_ui.run_action_headless(purch_tab, {"action": "click", "key": "caf_btn_open_add_inv_dlg"})
+        self.assertIn("Resmi Fatura Excel Şablonu İndir", str(out_add.get("dialog_html") or ""))
+        revir_ui.run_action_headless(purch_tab, {"action": "close_dialog", "all": True})
+        out_saved_list = revir_ui.run_action_headless(purch_tab, {"action": "click", "key": "caf_btn_open_saved_invs_dlg"})
+        self.assertIn("FTR-2026-77", str(out_saved_list.get("dialog_html") or ""))
+        self.assertIn("Birim:", str(out_saved_list.get("dialog_html") or ""))
 
         # Payment status filter ("Vadeli / Bekliyor" -> idx 2) keeps FTR-2026-77; ("Ödendi" -> idx 1) excludes it
         out_flt_paid = revir_ui.run_action_headless(
             purch_tab, {"action": "change", "key": "caf_purch_st_flt", "value": 1}
         )
-        self.assertNotIn("FTR-2026-77", out_flt_paid["main_html"])
+        self.assertNotIn("FTR-2026-77", str(out_flt_paid.get("dialog_html") or ""))
 
         revir_ui.run_action_headless(
             purch_tab, {"action": "change", "key": "caf_purch_st_flt", "value": 2}
@@ -1682,6 +1690,7 @@ class TestCafeteriaModule(unittest.TestCase):
         self.assertAlmostEqual(reloaded_by_nm["Salça"]["line_total"], 750.0, places=2)
 
         # Re-open and click "Ödendi İşaretle" in dialog
+        revir_ui.run_action_headless(purch_tab, {"action": "change", "key": "caf_purch_st_flt", "value": 0})
         revir_ui.run_action_headless(
             purch_tab,
             {"action": "df_select", "key": "caf_invoices_list_tbl", "value": {"rows": [0], "cells": [[0, "Fatura No"]]}},
@@ -2030,6 +2039,7 @@ Tarih,Fiş/Fatura No,Malın Cinsi,Miktar,Birim,Birim Fiyatı,Tutar
         self.assertIn("Aylık Ortalama Kullanım", out_tab["main_html"])
 
         # Enter 3 kg Et with total 3600 TL without touching Birim Fiyat -> auto calculates 1200 TL/kg
+        revir_ui.run_action_headless(purch_tab, {"action": "click", "key": "caf_btn_open_add_inv_dlg"})
         for mut in (
             {"op": "cell", "row_kind": "base", "row_id": 0, "col": "Ürün Adı", "val": "Kırmızı Et"},
             {"op": "cell", "row_kind": "base", "row_id": 0, "col": "Miktar", "val": 3.0},
@@ -2153,15 +2163,19 @@ Miktar | Malın Cinsi | Fiyat | Tutar
             "is_section_visible": persantil.is_section_visible,
         }
         purch_tab = lambda: caf._render_tab_purchases_and_expenses(ctx_api, "2026-11", {})
+        revir_ui.run_action_headless(purch_tab, {"action": "click", "key": "caf_btn_open_add_inv_dlg"})
         revir_ui.run_action_headless(purch_tab, {"action": "change", "key": "caf_ai_inv_txt", "value": pasted_sep + "\n\n" + pasted_oct})
         out_parse = revir_ui.run_action_headless(purch_tab, {"action": "click", "key": "caf_btn_ai_parse_inv"})
-        self.assertIn("2 fatura", out_parse["main_html"])
-        out_save_q = revir_ui.run_action_headless(purch_tab, {"action": "click", "key": "caf_btn_save_parsed_queue"})
-        html_after = out_save_q["main_html"]
+        self.assertIn("2 fatura", str(out_parse.get("dialog_html") or ""))
+        revir_ui.run_action_headless(purch_tab, {"action": "click", "key": "caf_btn_save_parsed_queue"})
+        revir_ui.run_action_headless(purch_tab, {"action": "close_dialog", "all": True})
+        out_saved_dlg = revir_ui.run_action_headless(purch_tab, {"action": "click", "key": "caf_btn_open_saved_invs_dlg"})
+        html_after = str(out_saved_dlg.get("dialog_html") or "")
         self.assertIn("11.09.2026 · Sipariş Fişi", html_after)
         self.assertIn("08.10.2026 · Sipariş Fişi", html_after)
         self.assertIn("Zerdeçal", html_after)
         self.assertIn("Baget", html_after)
+        revir_ui.run_action_headless(purch_tab, {"action": "close_dialog", "all": True})
 
         # Test switching single-window stats scope from All -> 2026-09 month only
         revir_ui.session_state["caf_stat_scope"] = f"2026-09 — {caf._fmt_ym('2026-09')}"

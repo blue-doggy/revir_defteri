@@ -12287,9 +12287,17 @@ def _render_purchase_statistics_section(
 
 def _render_tab_purchases_and_expenses(ctx_api: dict[str, Any], sel_ym: str, app_cfg: dict[str, str]) -> None:
 	connect_db_fn = ctx_api["connect_db"]
-	is_on, api_key, model = ctx_api["_get_active_gemini_config"]()
 
-	ui.markdown("### 🚚 Gelen Ürünler, Fatura Kayıtları, Birim Maliyet & Gider Takibi")
+	hdr_c, btn_add_c, btn_list_c = ui.columns([2.4, 0.95, 1.25], vertical_alignment="center")
+	with hdr_c:
+		ui.markdown("### 🚚 Gelen Ürünler, Fatura Kayıtları, Birim Maliyet & Gider Takibi")
+	with btn_add_c:
+		if ui.button("➕ Fatura Ekle", key="caf_btn_open_add_inv_dlg", type="primary", use_container_width=True):
+			open_add_invoice_dialog(ctx_api, sel_ym, app_cfg)
+	with btn_list_c:
+		if ui.button("🧾 Kayıtlı Faturaları Göster", key="caf_btn_open_saved_invs_dlg", use_container_width=True):
+			open_saved_invoices_dialog(ctx_api, sel_ym, app_cfg)
+
 	if ui.session_state.get("caf_inv_toast"):
 		ui.success(ui.session_state.pop("caf_inv_toast"))
 
@@ -12320,6 +12328,28 @@ def _render_tab_purchases_and_expenses(ctx_api: dict[str, Any], sel_ym: str, app
 				for e in expiring
 			])
 			ui.dataframe(df_skt, hide_index=True, use_container_width=True)
+
+	# Tek Pencerede Kutucuktan Seçilebilir İstatistik Paneli
+	_render_purchase_statistics_section(connect_db_fn, sel_ym, school_meta=app_cfg)
+
+	# Menüye Göre Hafta Hafta Satın Alma / Malzeme İhtiyaç Listesi
+	ui.markdown("---")
+	with ui.expander("🧺 Planlı Menüye Göre Hafta Hafta Malzeme İhtiyaç & Sipariş Hesaplayıcı", expanded=False):
+		_render_menu_shopping_calculator_section(
+			connect_db_fn,
+			sel_ym,
+			app_cfg=app_cfg,
+			save_cfg_fn=ctx_api.get("save_app_settings"),
+			clear_caches_fn=ctx_api.get("clear_all_data_caches"),
+			key_prefix="caf_purch_shop",
+		)
+
+
+@ui.dialog("➕ Fatura Ekle", width="large")
+def open_add_invoice_dialog(ctx_api: dict[str, Any], sel_ym: str, app_cfg: dict[str, str]) -> None:
+	connect_db_fn = ctx_api["connect_db"]
+	is_on, api_key, model = ctx_api["_get_active_gemini_config"]()
+	ui.caption("💡 Yeni manuel fatura girebilir, Excel/CSV şablonu yükleyebilir veya fiş/fatura okuyucu ile otomatik aktarabilirsiniz.")
 
 	# Yeni Fatura Girişi (Manuel / Excel Şablonu / Akıllı Metin & Çoklu Belge Okuyucu)
 	inv_entry_tabs = [
@@ -12579,8 +12609,12 @@ def _render_tab_purchases_and_expenses(ctx_api: dict[str, Any], sel_ym: str, app
 							)
 							ui.rerun()
 
+@ui.dialog("🧾 Kayıtlı Faturalar ve Dönem Yönetimi", width="large")
+def open_saved_invoices_dialog(ctx_api: dict[str, Any], sel_ym: str, app_cfg: dict[str, str]) -> None:
+	connect_db_fn = ctx_api["connect_db"]
+	ui.caption("💡 Faturaları döneme, kategoriye veya ödeme durumuna göre filtreleyin; faturayı düzenleyerek ait olduğu **Fatura Dönemi / Tarih** bilgisini güncelleyin.")
+
 	# Fatura Tarihine, Kategoriye ve Ödeme Durumuna Göre Ayrı Başlıklarda Faturalar
-	ui.markdown("---")
 	avail_months_flt = get_purchase_available_months(connect_db_fn)
 	if sel_ym and re.match(r"^\d{4}-\d{2}$", sel_ym) and sel_ym not in avail_months_flt:
 		avail_months_flt = sorted([*avail_months_flt, sel_ym], reverse=True)
@@ -12741,21 +12775,6 @@ def _render_tab_purchases_and_expenses(ctx_api: dict[str, Any], sel_ym: str, app
 				open_invoice_editor_dialog(ctx_api, clicked_pid)
 	else:
 		ui.info("Seçilen filtrede kayıtlı fatura bulunamadı.")
-
-	# Tek Pencerede Kutucuktan Seçilebilir İstatistik Paneli
-	_render_purchase_statistics_section(connect_db_fn, sel_ym, school_meta=app_cfg)
-
-	# Menüye Göre Hafta Hafta Satın Alma / Malzeme İhtiyaç Listesi
-	ui.markdown("---")
-	with ui.expander("🧺 Planlı Menüye Göre Hafta Hafta Malzeme İhtiyaç & Sipariş Hesaplayıcı", expanded=False):
-		_render_menu_shopping_calculator_section(
-			connect_db_fn,
-			sel_ym,
-			app_cfg=app_cfg,
-			save_cfg_fn=ctx_api.get("save_app_settings"),
-			clear_caches_fn=ctx_api.get("clear_all_data_caches"),
-			key_prefix="caf_purch_shop",
-		)
 
 	if purchases:
 		with ui.expander(f"🗑️ Fatura Kaydı Sil ({len(purchases)} fatura)"):
