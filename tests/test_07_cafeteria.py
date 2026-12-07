@@ -3249,6 +3249,92 @@ MİKTAR | BİRİM | MALIN CİNSİ | FİYAT | TUTAR
         for extra_sl in ("Sabah Kahvaltısı", "İkindi Ara Öğünü", "Gece Etüdü"):
             self.assertTrue(plans_nov2[("2026-11-09", extra_sl)]["dish_ids"])
 
+    def test_a4_design_fixes_week_badges_weekdays_row_keep_and_pdf_export(self):
+        import pymupdf
+
+        d_corba = caf.upsert_dish_with_ingredients(
+            self.connect, name="Mercimek Çorbası", category="Çorba",
+            ingredients=[{"ingredient_name": "Mercimek", "amount": 55, "unit": "g", "kcal_portion": 180, "carbs_portion_g": 26}],
+        )
+        d_ana = caf.upsert_dish_with_ingredients(
+            self.connect, name="Etli Kuru Fasulye", category="Ana Yemek",
+            ingredients=[{"ingredient_name": "Kuru Fasulye", "amount": 90, "unit": "g", "kcal_portion": 330, "carbs_portion_g": 38}],
+        )
+        d_kahv = caf.upsert_dish_with_ingredients(
+            self.connect, name="Beyaz Peynir & Zeytin", category="Kahvaltılık",
+            ingredients=[{"ingredient_name": "Peynir", "amount": 60, "unit": "g", "kcal_portion": 190, "carbs_portion_g": 2, "allergen_tag": "Süt"}],
+        )
+
+        # Populate days across Week 1 (2026-12-01..04), Week 2 (2026-12-07..11), Week 3 (2026-12-14..18)
+        sample_dates = [
+            "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04",
+            "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11",
+            "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18",
+        ]
+        for dt_iso in sample_dates:
+            caf.upsert_menu_plan_slot(self.connect, plan_date=dt_iso, meal_slot="Sabah Kahvaltısı", dish_ids=[d_kahv])
+            caf.upsert_menu_plan_slot(self.connect, plan_date=dt_iso, meal_slot="Öğle Yemeği", dish_ids=[d_corba, d_ana])
+
+        meta_6d = {
+            "school_name": "Okul / Kurum Reviri",
+            "cafeteria_service_days_per_week": "6",
+            "cafeteria_service_weekdays": "0,1,2,3,4,5",
+            "cafeteria_active_meal_slots": "Sabah Kahvaltısı,Öğle Yemeği",
+            "cafeteria_meals_per_day": "2",
+            "cafeteria_sig1_role": "Hazırlayan",
+            "cafeteria_sig1_name": "Hemşire Ayşe",
+            "cafeteria_sig2_role": "Yemekhane Sorumlusu",
+            "cafeteria_sig2_name": "",
+            "cafeteria_sig3_role": "Okul Müdürü",
+            "cafeteria_sig3_name": "Müdür Mehmet",
+            "cafeteria_sigs_customized": "1",
+        }
+
+        # 1. Weekday abbreviations ("Pzt" & "Cmt", never "Paz" for Pazartesi), institution fallback, print CSS & clean signers
+        h_flat = caf.build_menu_a4_html(self.connect, year_month="2026-12", school_meta=meta_6d, week_list_mode="flat")
+        self.assertIn("(Pzt, Sal, Çar, Per, Cum, Cmt)", h_flat)
+        self.assertNotIn("(Paz, Sal", h_flat)
+        self.assertIn("Okul / Kurum Yemekhanesi", h_flat)
+        self.assertIn("margin: 0mm", h_flat)
+        self.assertIn("cell-keep", h_flat)
+        self.assertIn("break-inside: avoid", h_flat)
+        self.assertIn("doc-footer", h_flat)
+        self.assertNotIn("................................", h_flat)
+        self.assertIn("2. Hft", h_flat)
+        self.assertIn("3. Hft", h_flat)
+
+        docx_flat_txt = _extract_docx_all_text(
+            caf.build_menu_a4_docx(self.connect, year_month="2026-12", school_meta=meta_6d, week_list_mode="flat")
+        )
+        self.assertIn("(Pzt, Sal, Çar, Per, Cum, Cmt)", docx_flat_txt)
+        self.assertNotIn("........................", docx_flat_txt)
+
+        # 2. page_per_week with selected_week_indices=None preserves distinct week colors on pages 2 & 3 (no "1. Hft" reset!)
+        p_w1 = caf.get_week_palette_pair(0)
+        p_w2 = caf.get_week_palette_pair(1)
+        p_w3 = caf.get_week_palette_pair(2)
+        h_ppw = caf.build_menu_a4_html(
+            self.connect, year_month="2026-12", school_meta=meta_6d, week_list_mode="page_per_week"
+        )
+        sheets = h_ppw.split("<div class='a4-sheet'>")[1:]
+        self.assertEqual(len(sheets), 3)
+        self.assertIn(p_w1["light"], sheets[0])
+        self.assertIn(p_w2["light"], sheets[1])
+        self.assertNotIn(p_w1["light"], sheets[1])
+        self.assertIn(p_w3["light"], sheets[2])
+        self.assertNotIn("1. Hft", sheets[1])
+
+        # 3. Direct multi-page A4 PDF export (no browser 127.0.0.1 clutter, exact A4 page splits)
+        for wlm in ("flat", "grouped_weeks", "page_per_week"):
+            pdf_bytes = caf.build_menu_a4_pdf(
+                self.connect, year_month="2026-12", school_meta=meta_6d, week_list_mode=wlm
+            )
+            self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+            with pymupdf.open(stream=pdf_bytes, filetype="pdf") as pdoc:
+                self.assertGreaterEqual(pdoc.page_count, 1)
+                if wlm == "page_per_week":
+                    self.assertEqual(pdoc.page_count, 3)
+
 
 if __name__ == "__main__":
     unittest.main()
