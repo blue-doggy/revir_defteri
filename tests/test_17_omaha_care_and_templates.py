@@ -1,0 +1,352 @@
+"""Unit tests for Faz 1: Omaha System reference dataset, 5 SQLite tables, CRUD engine, smart suggestions, and academic year isolation."""
+from __future__ import annotations
+
+import sqlite3
+import unittest
+
+import omaha_care as ocare
+import persantil
+from tests.db_test_helper import isolated_real_db
+
+
+class TestOmahaCareAndTemplatesPhase1(unittest.TestCase):
+    def test_01_omaha_reference_dataset_completeness(self) -> None:
+        self.assertEqual(len(ocare.OMAHA_DOMAINS), 4)
+        domain_codes = list(ocare.OMAHA_DOMAINS.keys())
+        self.assertEqual(domain_codes, ["I", "II", "III", "IV"])
+
+        self.assertEqual(len(ocare.OMAHA_PROBLEMS), 42)
+        expected_codes = [f"{i:02d}" for i in range(1, 43)]
+        self.assertEqual([p["code"] for p in ocare.OMAHA_PROBLEMS], expected_codes)
+
+        school_prio = ocare.get_omaha_problems(school_priority_only=True)
+        self.assertGreaterEqual(len(school_prio), 15)
+        self.assertLessEqual(len(school_prio), 18)
+
+        for prob in ocare.OMAHA_PROBLEMS:
+            self.assertIn(prob["domain_code"], domain_codes)
+            self.assertTrue(prob["name"])
+            self.assertIsInstance(prob["signs_symptoms"], list)
+            self.assertGreaterEqual(len(prob["signs_symptoms"]), 3)
+
+        # Search and filter
+        res_search = ocare.get_omaha_problems(search_query="astım")
+        self.assertTrue(any(p["code"] == "26" for p in res_search))
+        phys_only = ocare.get_omaha_problems(domain_code="III")
+        self.assertEqual(len(phys_only), 18)
+
+        # Modifiers, categories, targets, BDD rubric
+        self.assertEqual(list(ocare.OMAHA_MODIFIERS_SCOPE), ["Birey", "Aile", "Toplum"])
+        self.assertEqual(set(ocare.OMAHA_MODIFIERS_STATUS), {"Sağlığı Geliştirme", "Potansiyel", "Mevcut"})
+        self.assertEqual(len(ocare.OMAHA_INTERVENTION_CATEGORIES), 4)
+        self.assertEqual(len(ocare.OMAHA_TARGETS), 76)
+        self.assertEqual(ocare.OMAHA_TARGETS[0]["code"], "01")
+        self.assertEqual(ocare.OMAHA_TARGETS[74]["code"], "75")
+        self.assertEqual(ocare.OMAHA_TARGETS[75]["code"], "76")
+
+        for dim in ("knowledge", "behavior", "status"):
+            self.assertIn(dim, ocare.OMAHA_BDD_RUBRIC)
+            self.assertEqual(set(ocare.OMAHA_BDD_RUBRIC[dim].keys()), {1, 2, 3, 4, 5})
+
+        badge = ocare.format_bdd_progress_badge([
+            {"knowledge_score": 2, "behavior_score": 2, "status_score": 3},
+            {"knowledge_score": 4, "behavior_score": 4, "status_score": 5},
+        ])
+        self.assertEqual(badge, "Bilgi: 2→4 | Davranış: 2→4 | Durum: 3→5")
+
+    def test_02_sqlite_tables_and_idempotent_starter_templates(self) -> None:
+        with isolated_real_db() as (_tmp, _db_p, connect_fn):
+            with connect_fn() as conn:
+                tables = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                for tbl in (
+                    "omaha_care_plans",
+                    "omaha_plan_interventions",
+                    "omaha_plan_evaluations",
+                    "care_plan_templates",
+                    "custom_template_records",
+                ):
+                    self.assertIn(tbl, tables)
+
+            templates = ocare.get_care_plan_templates_db(connect_fn)
+            self.assertEqual(len(templates), 3)
+
+            # Deleting one starter template must NOT cause it to come back on re-init
+            ocare.delete_care_plan_template(connect_fn, templates[0]["id"])
+            with connect_fn() as conn:
+                ocare.ensure_omaha_and_template_tables(conn)
+            templates_after = ocare.get_care_plan_templates_db(connect_fn)
+            self.assertEqual(len(templates_after), 2)
+
+    def test_03_omaha_care_plan_crud_interventions_and_bdd_progression(self) -> None:
+        with isolated_real_db() as (_tmp, _db_p, connect_fn):
+            with connect_fn() as conn:
+                cid = int(conn.execute("INSERT INTO classes(name) VALUES ('5-A')").lastrowid)
+                sid = int(
+                    conn.execute(
+                        """INSERT INTO students(class_id, person_type, student_no, full_name, sex, birth_date)
+                           VALUES (?, 'Öğrenci', '205', 'Zeynep Kaya', 'K', '2015-05-10')""",
+                        (cid,),
+                    ).lastrowid
+                )
+                vid = int(
+                    conn.execute(
+                        """INSERT INTO visits(student_id, visit_date, visit_time, complaint, symptoms, action)
+                           VALUES (?, '2026-10-12', '10:30', 'Nefes darlığı', 'Hırıltı', 'İnhaler uygulandı')""",
+                        (sid,),
+                    ).lastrowid
+                )
+
+            plan_id = ocare.save_omaha_care_plan(
+                connect_fn,
+                student_id=sid,
+                visit_id=vid,
+                problem_code="26",
+                scope_modifier="Birey",
+                status_modifier="Mevcut",
+                signs_selected=["Hırıltılı solunum (wheezing) veya astım atağı bulguları"],
+                signs_custom=["Beden eğitimi dersinde soğuk havada öksürük artışı"],
+                interventions=[
+                    {
+                        "category": "Sağlık Eğitimi, Rehberlik ve Danışmanlık",
+                        "target_code": "07",
+                        "custom_detail": "Spacer ile inhaler kullanım tekniği gösterildi",
+                    },
+                    {
+                        "category": "Vaka Yönetimi",
+                        "target_code": "76",
+                        "custom_detail": "Beden eğitimi öğretmenine egzersiz öncesi ısınma bilgi notu iletildi",
+                        "is_custom": True,
+                    },
+                ],
+                initial_bdd={
+                    "eval_stage": "Giriş",
+                    "knowledge_score": 2,
+                    "behavior_score": 2,
+                    "status_score": 3,
+                    "eval_note": "İnhaler tekniğinde eksik var",
+                },
+                clinical_summary="Egzersizle tetiklenen astım izlemi",
+                reviewed_by="Hemşire Ayşe Demir",
+            )
+
+            detail = ocare.get_omaha_plan_detail(connect_fn, plan_id)
+            self.assertIsNotNone(detail)
+            assert detail is not None
+            self.assertEqual(detail["domain_code"], "III")
+            self.assertEqual(detail["problem_name"], "Solunum")
+            self.assertEqual(len(detail["signs_selected"]), 1)
+            self.assertEqual(len(detail["signs_custom"]), 1)
+            self.assertEqual(len(detail["interventions"]), 2)
+            self.assertEqual(
+                detail["interventions"][0]["target_name"],
+                "Solunum Bakımı (İnhaler / Nebül / Egzersiz)",
+            )
+            self.assertEqual(detail["interventions"][1]["is_custom"], 1)
+            self.assertEqual(detail["bdd_badge"], "Bilgi: 2 | Davranış: 2 | Durum: 3 (Giriş)")
+
+            active_school = ocare.get_school_active_omaha_plans(connect_fn)
+            self.assertEqual(len(active_school), 1)
+            self.assertEqual(active_school[0]["full_name"], "Zeynep Kaya")
+
+            # Add interim & discharge evaluations
+            ocare.add_omaha_evaluation(
+                connect_fn,
+                plan_id=plan_id,
+                eval_stage="Ara İzlem",
+                knowledge_score=3,
+                behavior_score=4,
+                status_score=4,
+                eval_note="Teknik düzeldi",
+            )
+            ocare.add_omaha_evaluation(
+                connect_fn,
+                plan_id=plan_id,
+                eval_stage="Çıkış",
+                knowledge_score=5,
+                behavior_score=5,
+                status_score=5,
+                eval_note="Hedefe tam ulaşıldı",
+            )
+
+            updated = ocare.get_omaha_plan_detail(connect_fn, plan_id)
+            assert updated is not None
+            self.assertEqual(len(updated["evaluations"]), 3)
+            self.assertEqual(updated["bdd_badge"], "Bilgi: 2→5 | Davranış: 2→5 | Durum: 3→5")
+            self.assertEqual(updated["plan_status"], "Tamamlandı - Hedefe Ulaşıldı")
+            self.assertEqual(len(ocare.get_school_active_omaha_plans(connect_fn)), 0)
+
+            # Delete plan cascades interventions & evaluations
+            ocare.delete_omaha_care_plan(connect_fn, plan_id, student_id=sid)
+            self.assertIsNone(ocare.get_omaha_plan_detail(connect_fn, plan_id))
+            with connect_fn() as conn:
+                self.assertEqual(
+                    conn.execute("SELECT COUNT(*) FROM omaha_plan_interventions").fetchone()[0], 0
+                )
+                self.assertEqual(
+                    conn.execute("SELECT COUNT(*) FROM omaha_plan_evaluations").fetchone()[0], 0
+                )
+
+    def test_04_personal_templates_and_custom_template_records(self) -> None:
+        with isolated_real_db() as (_tmp, _db_p, connect_fn):
+            with connect_fn() as conn:
+                cid = int(conn.execute("INSERT INTO classes(name) VALUES ('3-B')").lastrowid)
+                sid = int(
+                    conn.execute(
+                        """INSERT INTO students(class_id, person_type, student_no, full_name, sex, birth_date)
+                           VALUES (?, 'Öğrenci', '112', 'Mert Arslan', 'E', '2017-09-01')""",
+                        (cid,),
+                    ).lastrowid
+                )
+
+            tpl_id = ocare.save_care_plan_template(
+                connect_fn,
+                title="Epilepsi Nöbet Eylem Şablonu",
+                template_type="Özel Form",
+                category_tag="Nöroloji",
+                description="Nöbet anı müdahale kontrol listesi",
+                schema_fields=[
+                    {"label": "Nöbet Türü", "type": "Seçenek Listesi", "options": "Jeneralize, Absans, Fokal"},
+                    {"label": "Acil İlaç Protokolü", "type": "Uzun Metin"},
+                    {"label": "Veli Bilgilendirildi", "type": "Onay Kutusu"},
+                ],
+                created_by="Hemşire",
+            )
+            tpl = ocare.get_care_plan_template_by_id(connect_fn, tpl_id)
+            assert tpl is not None
+            self.assertEqual(len(tpl["schema_fields"]), 3)
+            self.assertEqual(tpl["schema_fields"][0]["options"], ["Jeneralize", "Absans", "Fokal"])
+
+            rec_id = ocare.save_custom_template_record(
+                connect_fn,
+                student_id=sid,
+                template_id=tpl_id,
+                template_title=tpl["title"],
+                schema_snapshot=tpl["schema_fields"],
+                field_values={
+                    tpl["schema_fields"][0]["key"]: "Absans",
+                    tpl["schema_fields"][1]["key"]: "5 dk aşarsa 112 aranır",
+                    tpl["schema_fields"][2]["key"]: True,
+                },
+                extra_notes="Sınıf öğretmenine kopya verildi.",
+            )
+
+            # Even if parent template is deleted, student record retains snapshot & title
+            ocare.delete_care_plan_template(connect_fn, tpl_id)
+            recs = ocare.get_student_custom_template_records(connect_fn, sid)
+            self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0]["id"], rec_id)
+            self.assertIsNone(recs[0]["template_id"])
+            self.assertEqual(recs[0]["template_title"], "Epilepsi Nöbet Eylem Şablonu")
+            self.assertEqual(len(recs[0]["schema_snapshot"]), 3)
+
+            ocare.delete_custom_template_record(connect_fn, rec_id, student_id=sid)
+            self.assertEqual(len(ocare.get_student_custom_template_records(connect_fn, sid)), 0)
+
+    def test_05_smart_profile_percentile_and_visit_suggestions(self) -> None:
+        with isolated_real_db() as (_tmp, _db_p, connect_fn):
+            with connect_fn() as conn:
+                cid = int(conn.execute("INSERT INTO classes(name) VALUES ('6-C')").lastrowid)
+                sid = int(
+                    conn.execute(
+                        """INSERT INTO students(class_id, person_type, student_no, full_name, sex, birth_date)
+                           VALUES (?, 'Öğrenci', '410', 'Elif Yıldız', 'K', '2014-02-20')""",
+                        (cid,),
+                    ).lastrowid
+                )
+                conn.execute(
+                    """INSERT INTO health_profiles(student_id, chronic_conditions, allergies, vision_right, updated_at)
+                       VALUES (?, 'Bronşiyal Astım', 'Fıstık alerjisi', 'Görme düşük - gözlük önerildi', '2026-10-10')""",
+                    (sid,),
+                )
+                conn.execute(
+                    """INSERT INTO visits(student_id, visit_date, visit_time, complaint, symptoms, action)
+                       VALUES (?, '2026-10-15', '11:00', 'Şiddetli baş ağrısı', 'Ağrı ve halsizlik', 'Dinlendirildi')""",
+                    (sid,),
+                )
+
+            fake_meas = lambda _sid: {
+                "has_data": True,
+                "bmi_eval": {"percentile": 97.4},
+                "height_eval": {"percentile": 52.0},
+                "weight_eval": {"percentile": 96.0},
+            }
+            suggestions = ocare.suggest_omaha_problems_from_profile(
+                connect_fn,
+                sid,
+                latest_measurements_fn=fake_meas,
+                max_suggestions=6,
+            )
+            codes = [s["problem_code"] for s in suggestions]
+            self.assertIn("26", codes)  # Solunum (Astım)
+            self.assertIn("35", codes)  # Beslenme (Fıstık alerjisi / BKİ >=95p)
+            self.assertIn("18", codes)  # Görme
+            self.assertIn("22", codes)  # Ağrı (Son revir başvurusu)
+
+    def test_06_academic_year_fresh_policy_clears_records_but_keeps_templates(self) -> None:
+        with isolated_real_db() as (tmp_p, _db_p, connect_fn):
+            (tmp_p / "egitim_yillari").mkdir(parents=True, exist_ok=True)
+            with connect_fn() as conn:
+                cid = int(conn.execute("INSERT INTO classes(name) VALUES ('4-A')").lastrowid)
+                sid = int(
+                    conn.execute(
+                        """INSERT INTO students(class_id, person_type, student_no, full_name, sex, birth_date)
+                           VALUES (?, 'Öğrenci', '100', 'Can Öz', 'E', '2016-01-10')""",
+                        (cid,),
+                    ).lastrowid
+                )
+            ocare.save_omaha_care_plan(
+                connect_fn,
+                student_id=sid,
+                problem_code="22",
+                initial_bdd={"knowledge_score": 2, "behavior_score": 3, "status_score": 2},
+            )
+            tpl_id = ocare.save_care_plan_template(
+                connect_fn,
+                title="Kalıcı Kurum Şablonu",
+                template_type="Özel Form",
+                schema_fields=[{"label": "Not", "type": "Kısa Metin"}],
+            )
+            ocare.save_custom_template_record(
+                connect_fn,
+                student_id=sid,
+                template_id=tpl_id,
+                template_title="Kalıcı Kurum Şablonu",
+                schema_snapshot=[{"key": "not", "label": "Not", "type": "Kısa Metin", "options": []}],
+                field_values={"not": "Test"},
+            )
+
+            persantil.create_academic_year(
+                "2027-2028 Test Yılı",
+                "2027-09-01",
+                "2028-06-30",
+                student_policy="fresh",
+            )
+            year_dbs = list((tmp_p / "egitim_yillari").rglob("revir_defteri.db"))
+            self.assertEqual(len(year_dbs), 1)
+
+            y_conn = sqlite3.connect(year_dbs[0])
+            try:
+                fk_errors = y_conn.execute("PRAGMA foreign_key_check").fetchall()
+                self.assertEqual(fk_errors, [])
+                for cleared_tbl in (
+                    "omaha_care_plans",
+                    "omaha_plan_interventions",
+                    "omaha_plan_evaluations",
+                    "custom_template_records",
+                    "students",
+                ):
+                    cnt = y_conn.execute(f"SELECT COUNT(*) FROM {cleared_tbl}").fetchone()[0]
+                    self.assertEqual(cnt, 0, f"{cleared_tbl} should be empty in fresh academic year")
+                kept_tpls = y_conn.execute("SELECT COUNT(*) FROM care_plan_templates").fetchone()[0]
+                self.assertGreaterEqual(kept_tpls, 4)  # 3 starter + 1 custom template preserved
+            finally:
+                y_conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

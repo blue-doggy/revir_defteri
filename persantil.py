@@ -38,6 +38,7 @@ import medication_prospectus as mprosp
 import infirmary_supply as invsup
 import media_player as mplayer
 import screening_import as simport
+import omaha_care as ocare
 
 LOGGER = logging.getLogger(__name__)
 
@@ -142,7 +143,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.61.1"
+_DEFAULT_APP_VERSION = "1.62.0"
 
 CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
 
@@ -2617,6 +2618,7 @@ def initialize_db() -> None:
 			"""
 		)
 		invsup.ensure_supply_schema(connection)
+		ocare.ensure_omaha_and_template_tables(connection)
 		cls_cols = {row["name"] for row in connection.execute("PRAGMA table_info(classes)")}
 		if "teacher_name" not in cls_cols:
 			connection.execute("ALTER TABLE classes ADD COLUMN teacher_name TEXT")
@@ -2908,6 +2910,10 @@ _YEAR_FRESH_TABLES: tuple[str, ...] = (
 	"student_medications",
 	"student_vaccinations",
 	"school_screenings",
+	"omaha_plan_evaluations",
+	"omaha_plan_interventions",
+	"omaha_care_plans",
+	"custom_template_records",
 	"care_plans",
 	"health_forms",
 	"health_profiles",
