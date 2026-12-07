@@ -143,7 +143,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.62.0"
+_DEFAULT_APP_VERSION = "1.63.0"
 
 CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
 
@@ -16676,6 +16676,45 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 						ui.markdown(f"🚨 **Yönlendirme / Sevk Kriteri:** {p['escalation'] or '—'}")
 
 
+def render_care_plan_mode_hub(person_id: int, prefix: str = "cp") -> None:
+	"""Minimalist [ 🩺 NANDA-I | 🌐 Omaha Sistemi | ⭐ Şablonlarım ] mod seçici ve bakım planı merkezi."""
+	app_cfg = get_app_settings()
+	default_nurse = app_cfg.get("nurse_name", "Okul Revir Sorumlusu")
+	mode_key = f"{prefix}_care_mode_{person_id}"
+	if mode_key not in ui.session_state:
+		ui.session_state[mode_key] = ocare.CARE_PLAN_MODE_OPTIONS[0]
+
+	with ui.container(border=True):
+		selected_mode = ui.radio(
+			"Bakım Planı Yöntemi",
+			ocare.CARE_PLAN_MODE_OPTIONS,
+			horizontal=True,
+			key=mode_key,
+			label_visibility="collapsed",
+		)
+
+	if selected_mode == "🌐 Omaha Sistemi":
+		ocare.render_omaha_care_plan_section(
+			connect_db,
+			person_id,
+			prefix=prefix,
+			default_nurse=default_nurse,
+			latest_measurements_fn=get_person_latest_measurements,
+			on_after_mutation_fn=sync_after_person_mutation,
+			show_active_plans=is_section_visible("care_active_plans"),
+			mask_medical_fn=lambda s: mask_kvkk_value(s, "medical"),
+		)
+	elif selected_mode == "⭐ Şablonlarım":
+		ocare.render_templates_preview_section(
+			connect_db,
+			person_id,
+			prefix=prefix,
+			on_after_mutation_fn=sync_after_person_mutation,
+		)
+	else:
+		render_nanda_care_plan_editor(person_id, prefix=prefix)
+
+
 def _render_dossier_tab_care_plans(person: sqlite3.Row, person_id: int, hp: sqlite3.Row | None) -> None:
 	ui.markdown("#### 🩺 Sağlık Profilini Düzenle")
 	cur_bg = normalize_blood_group(hp["blood_group"] if hp else None)
@@ -16754,7 +16793,7 @@ def _render_dossier_tab_care_plans(person: sqlite3.Row, person_id: int, hp: sqli
 
 	ui.markdown("---")
 	ui.markdown("#### 📋 Hemşirelik Bakım Planı Yönetimi")
-	render_nanda_care_plan_editor(person_id, prefix="dossier_cp")
+	render_care_plan_mode_hub(person_id, prefix="dossier_cp")
 
 
 def _render_dossier_tab_edit_demographics(person: sqlite3.Row, person_id: int, hp: sqlite3.Row | None) -> None:
@@ -20591,7 +20630,7 @@ def render_civilians() -> None:
 
 
 def render_health_profile_and_plan() -> None:
-	ui.markdown("## 📋 Sağlık Profili ve NANDA-I Bakım Planı")
+	ui.markdown("## 📋 Sağlık Profili ve Bakım Planı")
 	# Okul Geneli Aktif NANDA-I Bakım Planları Hızlı Gezgini
 	with connect_db() as _cpconn:
 		_active_cps = _cpconn.execute(
@@ -20625,7 +20664,38 @@ def render_health_profile_and_plan() -> None:
 				_sel_cp_jump = ui.selectbox("Hızlı Kişi Geçişi", list(_cp_jump_map.keys()), key="hp_active_cp_jump_sel", label_visibility="collapsed")
 			with _jc2:
 				if ui.button("📂 Bakım Planına Git", key="hp_btn_jump_cp_stu", type="primary", use_container_width=True):
-					set_active_person(_cp_jump_map[_sel_cp_jump])
+					_target_sid = _cp_jump_map[_sel_cp_jump]
+					set_active_person(_target_sid)
+					ui.session_state[f"main_hp_care_mode_{_target_sid}"] = "🩺 NANDA-I"
+					ui.rerun()
+
+	_active_omahas = ocare.get_school_active_omaha_plans(connect_db, limit=50)
+	if _active_omahas:
+		with ui.expander(f"🌐 Okul Geneli Aktif / Takipteki Omaha Bakım Planları ({len(_active_omahas)})", expanded=False):
+			_omh_rows = [
+				{
+					"Öğrenci": mask_kvkk_value(r["full_name"], "name"),
+					"Sınıf": r["class_name"],
+					"Omaha Problemi": mask_kvkk_value(f"[{r['problem_code']}] {r['problem_name']} ({r['domain_name']})", "medical"),
+					"Düzenleyici": f"{r['scope_modifier']} · {r['status_modifier']}",
+					"BDD Gelişimi": str(r.get("bdd_badge") or "—"),
+					"Durum": str(r.get("plan_status") or "Aktif - İzlemde"),
+				}
+				for r in _active_omahas
+			]
+			ui.dataframe(pd.DataFrame(_omh_rows), use_container_width=True, hide_index=True)
+			_omh_jump_map = {
+				f"👤 {mask_kvkk_value(r['full_name'], 'name')} ({r['class_name']}) — [{r['problem_code']}] {r['problem_name']} [#{r['id']}]": int(r["student_id"])
+				for r in _active_omahas
+			}
+			_ojc1, _ojc2 = ui.columns([3.2, 1.2], vertical_alignment="center")
+			with _ojc1:
+				_sel_omh_jump = ui.selectbox("Hızlı Omaha Kişi Geçişi", list(_omh_jump_map.keys()), key="hp_active_omh_jump_sel", label_visibility="collapsed")
+			with _ojc2:
+				if ui.button("📂 Omaha Planına Git", key="hp_btn_jump_omh_stu", type="primary", use_container_width=True):
+					_target_osid = _omh_jump_map[_sel_omh_jump]
+					set_active_person(_target_osid)
+					ui.session_state[f"main_hp_care_mode_{_target_osid}"] = "🌐 Omaha Sistemi"
 					ui.rerun()
 
 	person = select_shared_person("hp", label="Sağlık Profili ve Bakım Planı Görüntülenecek Kişi")
@@ -20663,7 +20733,7 @@ def render_health_profile_and_plan() -> None:
 		"chronic_conditions": "Örn: Astım, Tip 1 Diyabet, Epilepsi, Çölyak vb. sürekli takip gerektiren kronik hastalıklar",
 		"medical_history": "Örn: Geçirdiği ameliyatlar, kırık/travmalar, ateşli havale, hastanede yatış öyküsü, dönemsel veya kronik olmayan diğer sağlık durumları",
 	}
-	profile_tab, plan_tab = ui.tabs(["📋 Sağlık Formu & Profil", "🩺 NANDA-I Bakım Planı"])
+	profile_tab, plan_tab = ui.tabs(["📋 Sağlık Formu & Profil", "🩺 Bakım Planı (NANDA-I · Omaha · Şablon)"])
 	with profile_tab:
 		ui.caption(f"{person['person_type']} profili · {mask_kvkk_value(person['full_name'], 'name')}")
 		_hp_ai_on, _, _ = _get_active_gemini_config()
@@ -20789,8 +20859,8 @@ def render_health_profile_and_plan() -> None:
 							   file_name=form_file["file_name"], mime="application/pdf", key=f"health_form_download_{form_file['id']}")
 		ui.caption("PDF alanlarını kaydetmeden önce kaynak formla doğrulayın.")
 	with plan_tab:
-		ui.caption("Profil, persantil, vital ve revir bulgularından derlenen NANDA-I taslağını değerlendirip onaylayın.")
-		render_nanda_care_plan_editor(person_id, prefix="main_hp")
+		ui.caption("NANDA-I hemşirelik tanıları, Omaha Sistemi (4 Alan · 42 Problem · BDD 1–5) veya kayıtlı şablonlarla bakım planını yönetin.")
+		render_care_plan_mode_hub(person_id, prefix="main_hp")
 
 
 def sync_template_to_text(current_text: str, old_picked: list[str], new_picked: list[str]) -> str:

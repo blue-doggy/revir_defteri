@@ -6,6 +6,7 @@ import unittest
 
 import omaha_care as ocare
 import persantil
+import revir_ui
 from tests.db_test_helper import isolated_real_db
 
 
@@ -346,6 +347,122 @@ class TestOmahaCareAndTemplatesPhase1(unittest.TestCase):
                 self.assertGreaterEqual(kept_tpls, 4)  # 3 starter + 1 custom template preserved
             finally:
                 y_conn.close()
+
+
+class TestOmahaCarePhase2UI(unittest.TestCase):
+    def test_01_mode_hub_renders_nanda_omaha_and_templates_cleanly(self) -> None:
+        with isolated_real_db() as (_tmp, _db_p, connect_fn):
+            with connect_fn() as conn:
+                cid = int(conn.execute("INSERT INTO classes(name) VALUES ('7-A')").lastrowid)
+                sid = int(
+                    conn.execute(
+                        """INSERT INTO students(class_id, person_type, student_no, full_name, sex, birth_date)
+                           VALUES (?, 'Öğrenci', '701', 'Deniz Aydın', 'K', '2013-04-12')""",
+                        (cid,),
+                    ).lastrowid
+                )
+                conn.execute(
+                    """INSERT INTO health_profiles(student_id, chronic_conditions, allergies, updated_at)
+                       VALUES (?, 'Bronşiyal Astım', 'Süt alerjisi', '2026-10-12')""",
+                    (sid,),
+                )
+            persantil.clear_all_data_caches()
+            revir_ui.reset_session()
+
+            # 1) Default NANDA-I mode
+            out_nanda = revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp")
+            )
+            self.assertNotIn("Çalışma Zamanı Hatası", out_nanda["main_html"])
+            self.assertIn("Hemşirelik Tanısı (NANDA-I)", out_nanda["main_html"])
+            self.assertIn("🌐 Omaha Sistemi", out_nanda["main_html"])
+            self.assertIn("⭐ Şablonlarım", out_nanda["main_html"])
+
+            # 2) Omaha mode + Smart Profile Suggestion click
+            revir_ui.session_state[f"main_hp_care_mode_{sid}"] = "🌐 Omaha Sistemi"
+            out_omaha = revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp")
+            )
+            self.assertNotIn("Çalışma Zamanı Hatası", out_omaha["main_html"])
+            self.assertIn("Akıllı Profil Önerisi", out_omaha["main_html"])
+            self.assertIn("Yeni Omaha Bakım Planı Oluştur", out_omaha["main_html"])
+
+            # Click smart suggestion chip for #26 Solunum
+            base = f"main_hp_omh_{sid}"
+            out_sug = revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                {"action": "click", "key": f"{base}_sug_btn_26"},
+            )
+            self.assertNotIn("Çalışma Zamanı Hatası", out_sug["main_html"])
+            self.assertEqual(revir_ui.session_state.get(f"{base}_prob"), "26")
+            self.assertEqual(revir_ui.session_state.get(f"{base}_status"), "Mevcut")
+            self.assertGreaterEqual(len(revir_ui.session_state.get(f"{base}_signs_sel") or []), 1)
+
+            # 3) Add custom sign, add standard + custom (76) interventions, and save via UI
+            revir_ui.session_state[f"{base}_new_custom_sign"] = "Soğuk havada kuru öksürük"
+            revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                {"action": "click", "key": f"{base}_add_csign_btn"},
+            )
+            self.assertIn("Soğuk havada kuru öksürük", revir_ui.session_state.get(f"{base}_custom_signs_list") or [])
+
+            revir_ui.session_state[f"{base}_int_cat"] = "Tedavi ve İşlemler"
+            revir_ui.session_state[f"{base}_int_tgt"] = "07"
+            revir_ui.session_state[f"{base}_int_detail"] = "Kurtarıcı inhaler 2 puf kontrolü"
+            revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                {"action": "click", "key": f"{base}_add_int_btn"},
+            )
+
+            revir_ui.session_state[f"{base}_int_cat"] = "Vaka Yönetimi"
+            revir_ui.session_state[f"{base}_int_tgt"] = "76"
+            revir_ui.session_state[f"{base}_int_detail"] = "Beden eğitimi öğretmeni ile ortak protokol"
+            revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                {"action": "click", "key": f"{base}_add_int_btn"},
+            )
+            self.assertEqual(len(revir_ui.session_state.get(f"{base}_interventions_buf") or []), 2)
+
+            revir_ui.session_state[f"{base}_bdd_k"] = 2
+            revir_ui.session_state[f"{base}_bdd_b"] = 2
+            revir_ui.session_state[f"{base}_bdd_s"] = 3
+            out_saved = revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                {"action": "click", "key": f"{base}_save_btn"},
+            )
+            self.assertNotIn("Çalışma Zamanı Hatası", out_saved["main_html"])
+            self.assertIn("Bilgi: 2 | Davranış: 2 | Durum: 3 (Giriş)", out_saved["main_html"])
+
+            plans = ocare.get_student_omaha_plans(connect_fn, sid)
+            self.assertEqual(len(plans), 1)
+            pid = plans[0]["id"]
+
+            # 4) School-wide active Omaha navigator on main Health Profile & Plan page
+            persantil.set_active_person(sid)
+            out_main_page = revir_ui.run_action_headless(persantil.render_health_profile_and_plan)
+            self.assertNotIn("Çalışma Zamanı Hatası", out_main_page["main_html"])
+            self.assertIn("Okul Geneli Aktif / Takipteki Omaha Bakım Planları", out_main_page["main_html"])
+
+            # 5) Add Çıkış BDD evaluation via UI button -> updates badge to 2->5 and completes plan
+            revir_ui.session_state[f"{base}_ev_stg_{pid}"] = "Çıkış"
+            revir_ui.session_state[f"{base}_ev_k_{pid}"] = 5
+            revir_ui.session_state[f"{base}_ev_b_{pid}"] = 4
+            revir_ui.session_state[f"{base}_ev_s_{pid}"] = 5
+            revir_ui.session_state[f"{base}_ev_nt_{pid}"] = "İnhaler uyumu tam"
+            out_eval = revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                {"action": "click", "key": f"{base}_ev_add_{pid}"},
+            )
+            self.assertNotIn("Çalışma Zamanı Hatası", out_eval["main_html"])
+            self.assertIn("Bilgi: 2→5 | Davranış: 2→4 | Durum: 3→5", out_eval["main_html"])
+
+            # 6) Şablonlarım tab renders starter templates cleanly
+            revir_ui.session_state[f"main_hp_care_mode_{sid}"] = "⭐ Şablonlarım"
+            out_tpl = revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp")
+            )
+            self.assertNotIn("Çalışma Zamanı Hatası", out_tpl["main_html"])
+            self.assertIn("Astım &amp; İnhaler Okul İzlem Şablonu", out_tpl["main_html"])
 
 
 if __name__ == "__main__":

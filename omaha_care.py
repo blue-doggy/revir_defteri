@@ -8,11 +8,15 @@ kuralları hiçbir üçüncü parti AGPL/GPL kod tabanından kopyalanmadan sıf�
 """
 from __future__ import annotations
 
+import html as html_lib
 import json
 import re
 import sqlite3
 from datetime import datetime
 from typing import Any, Callable
+
+import pandas as pd
+import revir_ui as ui
 
 
 # ==============================================================================
@@ -1560,3 +1564,735 @@ def suggest_omaha_problems_from_profile(
 			_push("11", f"Son revir başvurusu ({v_dt}): Anksiyete / Stres bulgusu", "Mevcut")
 
 	return suggestions[:max_suggestions]
+
+
+# ==============================================================================
+# 6. MİNİMALİST OMAHA SİSTEMİ ARAYÜZÜ VE MOD SEÇİCİ (revir_ui)
+# ==============================================================================
+
+CARE_PLAN_MODE_OPTIONS: list[str] = ["🩺 NANDA-I", "🌐 Omaha Sistemi", "⭐ Şablonlarım"]
+_PROBLEM_FILTER_SCHOOL = "⭐ Okul Öncelikli (16)"
+_PROBLEM_FILTER_ALL = "🌐 Tüm 42 Problem"
+
+
+def _format_problem_option(code: str) -> str:
+	p = OMAHA_PROBLEMS_BY_CODE.get(str(code or "").zfill(2))
+	if not p:
+		return str(code)
+	star = " ★" if p.get("is_school_priority") else ""
+	return f"[{p['code']}] {p['name']} — {p['domain_name']}{star}"
+
+
+def _format_target_option(code: str) -> str:
+	t = OMAHA_TARGETS_BY_CODE.get(str(code or "").zfill(2))
+	if not t:
+		return str(code)
+	return f"{t['code']} · {t['name']}"
+
+
+def _load_recent_student_visits(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	student_id: int,
+	limit: int = 12,
+) -> tuple[list[str], dict[str, int | None]]:
+	default_lbl = "-- Bağımsız Plan (Revir Başvurusu Seçilmedi) --"
+	labels = [default_lbl]
+	mapping: dict[str, int | None] = {default_lbl: None}
+	try:
+		with connect_db_fn() as conn:
+			rows = conn.execute(
+				"""SELECT id, visit_date, visit_time, complaint
+				   FROM visits WHERE student_id=?
+				   ORDER BY visit_date DESC, visit_time DESC, id DESC LIMIT ?""",
+				(int(student_id), max(1, int(limit))),
+			).fetchall()
+		for r in rows:
+			vid = int(r["id"])
+			vdt = str(r["visit_date"] or "")[:10]
+			vtm = str(r["visit_time"] or "")[:5]
+			cmp_txt = str(r["complaint"] or "Başvuru")[:42]
+			lbl = f"{vdt} {vtm} · {cmp_txt} (#{vid})".strip()
+			labels.append(lbl)
+			mapping[lbl] = vid
+	except Exception:
+		pass
+	return labels, mapping
+
+
+def _reset_omaha_editor_state(prefix: str, person_id: int, default_nurse: str) -> None:
+	base = f"{prefix}_omh_{person_id}"
+	for suffix in (
+		"edit_id",
+		"signs_sel",
+		"custom_signs_list",
+		"custom_signs_ms",
+		"new_custom_sign",
+		"interventions_buf",
+		"int_detail",
+		"summary",
+		"visit_sel",
+	):
+		ui.session_state.pop(f"{base}_{suffix}", None)
+	ui.session_state[f"{base}_scope"] = "Birey"
+	ui.session_state[f"{base}_status"] = "Mevcut"
+	ui.session_state[f"{base}_plan_stat"] = "Aktif - İzlemde"
+	ui.session_state[f"{base}_rev"] = default_nurse
+	ui.session_state[f"{base}_bdd_k"] = 3
+	ui.session_state[f"{base}_bdd_b"] = 3
+	ui.session_state[f"{base}_bdd_s"] = 3
+
+
+def _populate_omaha_editor_from_plan(
+	prefix: str,
+	person_id: int,
+	plan: dict[str, Any],
+	visit_labels: list[str],
+	visit_map: dict[str, int | None],
+) -> None:
+	base = f"{prefix}_omh_{person_id}"
+	p_code = str(plan.get("problem_code") or "22").zfill(2)
+	prob = OMAHA_PROBLEMS_BY_CODE.get(p_code)
+	if prob and not prob.get("is_school_priority"):
+		ui.session_state[f"{base}_fmode"] = _PROBLEM_FILTER_ALL
+	ui.session_state[f"{base}_dom"] = "ALL"
+	ui.session_state[f"{base}_q"] = ""
+	ui.session_state[f"{base}_edit_id"] = int(plan["id"])
+	ui.session_state[f"{base}_prob"] = p_code
+	ui.session_state[f"{base}_scope"] = str(plan.get("scope_modifier") or "Birey")
+	ui.session_state[f"{base}_status"] = str(plan.get("status_modifier") or "Mevcut")
+	ui.session_state[f"{base}_signs_sel"] = list(plan.get("signs_selected") or [])
+	cus_signs = list(plan.get("signs_custom") or [])
+	ui.session_state[f"{base}_custom_signs_list"] = cus_signs
+	ui.session_state[f"{base}_custom_signs_ms"] = list(cus_signs)
+	ui.session_state[f"{base}_interventions_buf"] = [
+		{
+			"category": str(it.get("category") or OMAHA_INTERVENTION_CATEGORIES[0]),
+			"target_code": str(it.get("target_code") or ""),
+			"target_name": str(it.get("target_name") or ""),
+			"custom_detail": str(it.get("custom_detail") or ""),
+			"is_custom": bool(it.get("is_custom")),
+		}
+		for it in (plan.get("interventions") or [])
+	]
+	ui.session_state[f"{base}_summary"] = str(plan.get("clinical_summary") or "")
+	ui.session_state[f"{base}_plan_stat"] = str(plan.get("plan_status") or "Aktif - İzlemde")
+	ui.session_state[f"{base}_rev"] = str(plan.get("reviewed_by") or "")
+	vid = plan.get("visit_id")
+	matched_lbl = visit_labels[0] if visit_labels else ""
+	if vid is not None:
+		for lbl, m_id in visit_map.items():
+			if m_id == int(vid):
+				matched_lbl = lbl
+				break
+	if matched_lbl:
+		ui.session_state[f"{base}_visit_sel"] = matched_lbl
+
+
+def render_omaha_care_plan_section(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	person_id: int,
+	*,
+	prefix: str = "cp",
+	default_nurse: str = "Okul Revir Sorumlusu",
+	latest_measurements_fn: Callable[[int], dict[str, Any]] | None = None,
+	on_after_mutation_fn: Callable[[int], None] | None = None,
+	show_active_plans: bool = True,
+	mask_medical_fn: Callable[[str], str] | None = None,
+) -> None:
+	"""
+	Minimalist, Dark Mode / Liquid Glass uyumlu Türkçe Omaha Sistemi bakım planı oluşturma,
+	4 kategorili girişim seçimi ve BDD (1-5 Likert) Giriş -> Ara İzlem -> Çıkış izlem arayüzü.
+	"""
+	base = f"{prefix}_omh_{person_id}"
+	k_fmode = f"{base}_fmode"
+	k_dom = f"{base}_dom"
+	k_q = f"{base}_q"
+	k_prob = f"{base}_prob"
+	k_scope = f"{base}_scope"
+	k_status = f"{base}_status"
+	k_signs_sel = f"{base}_signs_sel"
+	k_cus_list = f"{base}_custom_signs_list"
+	k_cus_ms = f"{base}_custom_signs_ms"
+	k_new_sign = f"{base}_new_custom_sign"
+	k_int_buf = f"{base}_interventions_buf"
+	k_int_cat = f"{base}_int_cat"
+	k_int_tgt = f"{base}_int_tgt"
+	k_int_det = f"{base}_int_detail"
+	k_bdd_k = f"{base}_bdd_k"
+	k_bdd_b = f"{base}_bdd_b"
+	k_bdd_s = f"{base}_bdd_s"
+	k_visit = f"{base}_visit_sel"
+	k_rev = f"{base}_rev"
+	k_pstat = f"{base}_plan_stat"
+	k_summary = f"{base}_summary"
+	k_edit_id = f"{base}_edit_id"
+
+	if k_fmode not in ui.session_state:
+		ui.session_state[k_fmode] = _PROBLEM_FILTER_SCHOOL
+	if k_dom not in ui.session_state:
+		ui.session_state[k_dom] = "ALL"
+	if k_q not in ui.session_state:
+		ui.session_state[k_q] = ""
+	if k_scope not in ui.session_state:
+		ui.session_state[k_scope] = "Birey"
+	if k_status not in ui.session_state:
+		ui.session_state[k_status] = "Mevcut"
+	if k_cus_list not in ui.session_state:
+		ui.session_state[k_cus_list] = []
+	if k_int_buf not in ui.session_state:
+		ui.session_state[k_int_buf] = []
+	if k_rev not in ui.session_state or not ui.session_state[k_rev]:
+		ui.session_state[k_rev] = default_nurse
+	if k_pstat not in ui.session_state:
+		ui.session_state[k_pstat] = "Aktif - İzlemde"
+	if k_bdd_k not in ui.session_state:
+		ui.session_state[k_bdd_k] = 3
+	if k_bdd_b not in ui.session_state:
+		ui.session_state[k_bdd_b] = 3
+	if k_bdd_s not in ui.session_state:
+		ui.session_state[k_bdd_s] = 3
+
+	visit_labels, visit_map = _load_recent_student_visits(connect_db_fn, person_id)
+	edit_plan_id: int | None = ui.session_state.get(k_edit_id)
+
+	# --- A. Tek Satırlık Akıllı Profil & Revir Öneri Şeridi ---
+	suggestions = suggest_omaha_problems_from_profile(
+		connect_db_fn,
+		person_id,
+		latest_measurements_fn=latest_measurements_fn,
+		max_suggestions=4,
+	)
+	if suggestions:
+		reasons_line = " · ".join(
+			f"[{s['problem_code']}] {s['reason']}" for s in suggestions
+		)
+		safe_reasons = html_lib.escape(reasons_line)
+		ui.markdown(
+			f"<div style='background:var(--card-bg); border:1px solid var(--line); border-left:3px solid var(--teal); "
+			f"border-radius:10px; padding:7px 12px; margin-bottom:6px; font-size:12.5px; color:var(--text-muted);'>"
+			f"<b style='color:var(--teal);'>💡 Akıllı Profil Önerisi:</b> {safe_reasons}</div>",
+			unsafe_allow_html=True,
+		)
+		sug_cols = ui.columns(len(suggestions))
+		for idx, sug in enumerate(suggestions):
+			with sug_cols[idx]:
+				btn_lbl = f"⚡ [{sug['problem_code']}] {sug['problem_name']}"
+				if ui.button(
+					btn_lbl,
+					key=f"{base}_sug_btn_{sug['problem_code']}",
+					help=f"{sug['reason']} ({sug['suggested_status']})",
+					use_container_width=True,
+				):
+					p_obj = OMAHA_PROBLEMS_BY_CODE.get(sug["problem_code"])
+					if p_obj and not p_obj.get("is_school_priority"):
+						ui.session_state[k_fmode] = _PROBLEM_FILTER_ALL
+					ui.session_state[k_dom] = "ALL"
+					ui.session_state[k_q] = ""
+					ui.session_state[k_prob] = sug["problem_code"]
+					ui.session_state[k_status] = sug["suggested_status"]
+					if sug.get("matched_signs"):
+						ui.session_state[k_signs_sel] = list(sug["matched_signs"])
+					if not str(ui.session_state.get(k_summary) or "").strip():
+						ui.session_state[k_summary] = sug["reason"]
+					ui.rerun(scope="fragment")
+
+	# --- B. Omaha Bakım Planı Oluşturma / Düzenleme Formu ---
+	exp_title = (
+		f"✏️ Omaha Bakım Planını Düzenle (#{edit_plan_id})"
+		if edit_plan_id is not None
+		else "➕ Yeni Omaha Bakım Planı Oluştur"
+	)
+	with ui.expander(exp_title, expanded=True):
+		# 1. Problem Sınıflama ve Düzenleyiciler
+		ui.markdown("##### 1. 🌐 Problem Sınıflama ve Düzenleyiciler")
+		f_c1, f_c2, f_c3 = ui.columns([1.35, 1.45, 1.7])
+		with f_c1:
+			filter_mode = ui.selectbox(
+				"Problem Havuzu",
+				[_PROBLEM_FILTER_SCHOOL, _PROBLEM_FILTER_ALL],
+				key=k_fmode,
+			)
+		with f_c2:
+			dom_opts = ["ALL", "I", "II", "III", "IV"]
+			dom_fmt = lambda dc: "Tüm Alanlar (I–IV)" if dc == "ALL" else f"{dc} · {OMAHA_DOMAINS[dc]['name']}"
+			dom_sel = ui.selectbox("Omaha Alanı", dom_opts, format_func=dom_fmt, key=k_dom)
+		with f_c3:
+			search_q = ui.text_input(
+				"Problem veya Belirti Ara",
+				key=k_q,
+				placeholder="Örn: astım, ağrı, diyabet, görme, ateş...",
+			)
+
+		# Arama yazıldığında 42 problemin tamamında ara
+		only_prio = (filter_mode == _PROBLEM_FILTER_SCHOOL) and not bool(str(search_q or "").strip())
+		eff_dom = "" if dom_sel == "ALL" else dom_sel
+		filtered_probs = get_omaha_problems(
+			school_priority_only=only_prio,
+			domain_code=eff_dom,
+			search_query=search_q,
+		)
+		if not filtered_probs:
+			ui.caption("⚠️ Arama kriterine uyan problem bulunamadı; okul öncelikli liste gösteriliyor.")
+			filtered_probs = get_omaha_problems(school_priority_only=True)
+
+		prob_codes = [p["code"] for p in filtered_probs]
+		p_c1, p_c2, p_c3 = ui.columns([2.4, 1.0, 1.2])
+		with p_c1:
+			sel_prob_code = ui.selectbox(
+				"Omaha Problemi",
+				prob_codes,
+				format_func=_format_problem_option,
+				key=k_prob,
+			)
+		with p_c2:
+			sel_scope = ui.selectbox("Düzey", OMAHA_MODIFIERS_SCOPE, key=k_scope)
+		with p_c3:
+			sel_status = ui.selectbox("Durum", OMAHA_MODIFIERS_STATUS, key=k_status)
+
+		active_prob = OMAHA_PROBLEMS_BY_CODE.get(str(sel_prob_code or "22").zfill(2), OMAHA_PROBLEMS[0])
+
+		# 2. Belirti ve Bulgular
+		ui.markdown("##### 2. 🔍 Belirti ve Bulgular")
+		if sel_status == "Sağlığı Geliştirme":
+			ui.caption("ℹ️ 'Sağlığı Geliştirme' durumunda standart belirti seçimi zorunlu değildir; isteğe bağlı seçebilir veya harici gözlem ekleyebilirsiniz.")
+
+		selected_std_signs = ui.multiselect(
+			f"Standart Belirti / Bulgular — [{active_prob['code']}] {active_prob['name']}",
+			active_prob["signs_symptoms"],
+			key=k_signs_sel,
+			placeholder="Listeden bir veya birden fazla belirti/bulgu seçin...",
+		)
+
+		cs_c1, cs_c2 = ui.columns([3.4, 1.0], vertical_alignment="bottom")
+		with cs_c1:
+			new_custom_sign = ui.text_input(
+				"+ Listede Olmayan Harici Belirti / Bulgu Yaz",
+				key=k_new_sign,
+				placeholder="Standart listede yer almayan vakaya özgü bulguyu yazıp ekleyin...",
+			)
+		with cs_c2:
+			if ui.button("➕ Belirti Ekle", key=f"{base}_add_csign_btn", use_container_width=True):
+				clean_cs = re.sub(r"\s+", " ", str(new_custom_sign or "").strip())
+				if clean_cs:
+					cur_cs = list(ui.session_state.get(k_cus_list) or [])
+					if _tr_fold(clean_cs) not in {_tr_fold(x) for x in cur_cs}:
+						cur_cs.append(clean_cs)
+					ui.session_state[k_cus_list] = cur_cs
+					ui.session_state[k_cus_ms] = list(cur_cs)
+					ui.session_state[k_new_sign] = ""
+					ui.rerun(scope="fragment")
+
+		cur_custom_pool: list[str] = list(ui.session_state.get(k_cus_list) or [])
+		if cur_custom_pool:
+			kept_custom_signs = ui.multiselect(
+				"Eklenen Harici Belirti / Bulgular (Kaldırmak için × tıklayın)",
+				cur_custom_pool,
+				default=cur_custom_pool,
+				key=k_cus_ms,
+			)
+			if len(kept_custom_signs) != len(cur_custom_pool):
+				ui.session_state[k_cus_list] = list(kept_custom_signs)
+				cur_custom_pool = list(kept_custom_signs)
+
+		# 3. Girişim Şeması (4 Kategori x 75+1 Odak)
+		ui.markdown("##### 3. 🛠️ Girişim Şeması (4 Kategori & 75 Odak + Harici Girişim)")
+		target_codes = [t["code"] for t in OMAHA_TARGETS]
+		i_c1, i_c2, i_c3, i_c4 = ui.columns([1.55, 1.75, 1.5, 0.7], vertical_alignment="bottom")
+		with i_c1:
+			picked_cat = ui.selectbox("Girişim Kategorisi", OMAHA_INTERVENTION_CATEGORIES, key=k_int_cat)
+		with i_c2:
+			picked_tgt_code = ui.selectbox(
+				"Standart Odak / Hedef (01–76)",
+				target_codes,
+				format_func=_format_target_option,
+				key=k_int_tgt,
+			)
+		with i_c3:
+			picked_detail = ui.text_input(
+				"Özgü Detay veya Harici Girişim",
+				key=k_int_det,
+				placeholder="Uygulama notu veya '76 · Diğer' harici madde...",
+			)
+		with i_c4:
+			if ui.button("➕ Ekle", key=f"{base}_add_int_btn", use_container_width=True):
+				clean_det = re.sub(r"\s+", " ", str(picked_detail or "").strip())
+				tgt_obj = OMAHA_TARGETS_BY_CODE.get(str(picked_tgt_code or "01").zfill(2), OMAHA_TARGETS[0])
+				is_other = tgt_obj["code"] == "76"
+				if is_other and not clean_det:
+					ui.warning("'76 · Diğer' seçildiğinde lütfen yan alana harici girişim metnini yazın.")
+				else:
+					buf = list(ui.session_state.get(k_int_buf) or [])
+					buf.append({
+						"category": picked_cat,
+						"target_code": tgt_obj["code"],
+						"target_name": clean_det if is_other else tgt_obj["name"],
+						"custom_detail": "" if is_other else clean_det,
+						"is_custom": is_other,
+					})
+					ui.session_state[k_int_buf] = buf
+					ui.session_state[k_int_det] = ""
+					ui.rerun(scope="fragment")
+
+		planned_ints: list[dict[str, Any]] = list(ui.session_state.get(k_int_buf) or [])
+		if planned_ints:
+			for idx_int, it in enumerate(planned_ints):
+				r_c1, r_c2 = ui.columns([5.2, 0.6], vertical_alignment="center")
+				with r_c1:
+					cat_s = html_lib.escape(str(it.get("category") or ""))
+					t_code_s = html_lib.escape(str(it.get("target_code") or ""))
+					t_name_s = html_lib.escape(str(it.get("target_name") or ""))
+					det_raw = str(it.get("custom_detail") or "").strip()
+					det_html = f" — <span style='color:var(--text-muted);'>{html_lib.escape(det_raw)}</span>" if det_raw else ""
+					cust_tag = (
+						" <span style='font-size:11px; padding:1px 6px; border-radius:8px; border:1px solid var(--teal); color:var(--teal);'>Harici</span>"
+						if it.get("is_custom")
+						else ""
+					)
+					ui.markdown(
+						f"<div style='background:var(--card-bg); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:13px;'>"
+						f"<b style='color:var(--teal);'>{cat_s}</b> · <span>[{t_code_s}] {t_name_s}</span>{cust_tag}{det_html}</div>",
+						unsafe_allow_html=True,
+					)
+				with r_c2:
+					if ui.button("✕", key=f"{base}_rm_int_{idx_int}", help="Bu girişimi kaldır", use_container_width=True):
+						planned_ints.pop(idx_int)
+						ui.session_state[k_int_buf] = planned_ints
+						ui.rerun(scope="fragment")
+		else:
+			ui.caption("Henüz girişim eklenmedi. Yukarıdan kategori ve odak seçip **➕ Ekle** butonuna basın.")
+
+		# 4. Sonuç Değerlendirme Ölçeği (BDD 1-5 Likert) & Kayıt
+		ui.markdown("##### 4. 📊 Sonuç Değerlendirme Ölçeği — BDD (1–5 Likert)")
+		score_opts = [1, 2, 3, 4, 5]
+		if edit_plan_id is None:
+			b_c1, b_c2, b_c3 = ui.columns(3)
+			with b_c1:
+				val_bdd_k = ui.selectbox(
+					"Bilgi (Giriş Puanı)",
+					score_opts,
+					format_func=lambda s: OMAHA_BDD_RUBRIC["knowledge"][int(s)],
+					key=k_bdd_k,
+				)
+			with b_c2:
+				val_bdd_b = ui.selectbox(
+					"Davranış (Giriş Puanı)",
+					score_opts,
+					format_func=lambda s: OMAHA_BDD_RUBRIC["behavior"][int(s)],
+					key=k_bdd_b,
+				)
+			with b_c3:
+				val_bdd_s = ui.selectbox(
+					"Durum (Giriş Puanı)",
+					score_opts,
+					format_func=lambda s: OMAHA_BDD_RUBRIC["status"][int(s)],
+					key=k_bdd_s,
+				)
+		else:
+			val_bdd_k = int(ui.session_state.get(k_bdd_k, 3))
+			val_bdd_b = int(ui.session_state.get(k_bdd_b, 3))
+			val_bdd_s = int(ui.session_state.get(k_bdd_s, 3))
+			ui.caption("ℹ️ Düzenleme modunda mevcut BDD geçmişi korunur; yeni **Ara İzlem** veya **Çıkış** puanlarını aşağıdaki plan kartından ekleyebilirsiniz.")
+
+		m_c1, m_c2, m_c3 = ui.columns([1.6, 1.3, 1.2])
+		with m_c1:
+			sel_visit_lbl = ui.selectbox("İlişkili Revir Başvurusu (İsteğe Bağlı)", visit_labels, key=k_visit)
+		with m_c2:
+			val_rev = ui.text_input("Sorumlu Sağlık Personeli", key=k_rev, placeholder=default_nurse)
+		with m_c3:
+			val_pstat = ui.selectbox("Plan Durumu", OMAHA_PLAN_STATUS_OPTIONS, key=k_pstat)
+
+		val_summary = ui.text_input(
+			"Kısa Klinik Özet / İzlem Notu (İsteğe Bağlı)",
+			key=k_summary,
+			placeholder="Örn: Beden eğitimi öncesi inhaler kontrolü ve sınıf öğretmeni bilgilendirmesi...",
+		)
+
+		act_cols = ui.columns([3.0, 1.0]) if edit_plan_id is not None else [None]
+		save_clicked = False
+		if edit_plan_id is not None:
+			with act_cols[0]:
+				save_clicked = ui.button(
+					"💾 Omaha Bakım Planını Güncelle",
+					type="primary",
+					use_container_width=True,
+					key=f"{base}_save_btn",
+				)
+			with act_cols[1]:
+				if ui.button("✖️ İptal", type="secondary", use_container_width=True, key=f"{base}_cancel_edit_btn"):
+					_reset_omaha_editor_state(prefix, person_id, default_nurse)
+					ui.rerun(scope="fragment")
+		else:
+			save_clicked = ui.button(
+				"💾 Omaha Bakım Planını Kaydet",
+				type="primary",
+				use_container_width=True,
+				key=f"{base}_save_btn",
+			)
+
+		if save_clicked:
+			# Sağlığı Geliştirme dışındaki Mevcut durumda en az 1 belirti veya girişim uyarısı/kontrolü
+			final_custom_signs = list(ui.session_state.get(k_cus_list) or [])
+			final_ints = list(ui.session_state.get(k_int_buf) or [])
+			if sel_status == "Mevcut" and not selected_std_signs and not final_custom_signs:
+				ui.error("'Mevcut' durumdaki bir Omaha problemi için lütfen en az bir standart veya harici belirti/bulgu seçin.")
+			else:
+				linked_vid = visit_map.get(sel_visit_lbl)
+				init_bdd_payload = (
+					{
+						"eval_stage": "Giriş",
+						"knowledge_score": int(val_bdd_k),
+						"behavior_score": int(val_bdd_b),
+						"status_score": int(val_bdd_s),
+						"eval_note": str(val_summary or "").strip(),
+						"evaluated_by": str(val_rev or default_nurse).strip(),
+					}
+					if edit_plan_id is None
+					else None
+				)
+				save_omaha_care_plan(
+					connect_db_fn,
+					student_id=person_id,
+					problem_code=active_prob["code"],
+					scope_modifier=sel_scope,
+					status_modifier=sel_status,
+					signs_selected=list(selected_std_signs or []),
+					signs_custom=final_custom_signs,
+					interventions=final_ints,
+					initial_bdd=init_bdd_payload,
+					clinical_summary=str(val_summary or "").strip(),
+					plan_status=val_pstat,
+					reviewed_by=str(val_rev or default_nurse).strip(),
+					visit_id=linked_vid,
+					plan_id=edit_plan_id,
+				)
+				if callable(on_after_mutation_fn):
+					on_after_mutation_fn(person_id)
+				_reset_omaha_editor_state(prefix, person_id, default_nurse)
+				ui.success("Omaha bakım planı başarıyla kaydedildi.")
+				ui.rerun(scope="fragment")
+
+	# --- C. Kayıtlı Omaha Bakım Planları ve BDD Gelişim Takibi ---
+	if not show_active_plans:
+		return
+
+	saved_plans = get_student_omaha_plans(connect_db_fn, person_id)
+	ui.markdown("##### 📑 Kayıtlı Omaha Bakım Planları")
+	if not saved_plans:
+		ui.caption("Kişiye ait henüz kayıtlı bir Omaha bakım planı bulunmuyor.")
+		return
+
+	for pl in saved_plans:
+		pid = int(pl["id"])
+		p_stat = str(pl.get("plan_status") or "Aktif - İzlemde")
+		bdd_badge = str(pl.get("bdd_badge") or "BDD Puanı Girilmedi")
+		p_title = (
+			f"🌐 {str(pl.get('created_at') or '')[:10]} · [{pl['problem_code']}] {pl['problem_name']} "
+			f"({pl['scope_modifier']} · {pl['status_modifier']}) — {bdd_badge} [{p_stat}]"
+		)
+		with ui.expander(p_title, expanded=False):
+			safe_dom = html_lib.escape(f"{pl['domain_code']} · {pl['domain_name']}")
+			safe_mod = html_lib.escape(f"{pl['scope_modifier']} · {pl['status_modifier']}")
+			safe_stat = html_lib.escape(p_stat)
+			safe_bdd = html_lib.escape(bdd_badge)
+			safe_rev = html_lib.escape(str(pl.get("reviewed_by") or "Belirtilmedi"))
+			safe_dt = html_lib.escape(str(pl.get("updated_at") or pl.get("created_at") or ""))
+			vid_info = f" · Başvuru #{pl['visit_id']}" if pl.get("visit_id") else ""
+
+			hdr_c1, hdr_c2, hdr_c3 = ui.columns([3.4, 0.8, 0.8], vertical_alignment="center")
+			with hdr_c1:
+				ui.markdown(
+					f"<div style='display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:12.5px;'>"
+					f"<span style='background:var(--mint); color:var(--teal); border:1px solid var(--teal); padding:2px 9px; border-radius:999px; font-weight:600;'>● {safe_stat}</span>"
+					f"<span style='background:var(--card-bg); color:var(--text-main); border:1px solid var(--line); padding:2px 9px; border-radius:999px;'>{safe_dom} · {safe_mod}</span>"
+					f"<span style='background:var(--card-bg); color:var(--teal); border:1px solid var(--line); padding:2px 9px; border-radius:999px; font-weight:600;'>📊 {safe_bdd}</span>"
+					f"<span style='color:var(--text-muted);'>Son Güncelleme: {safe_dt} · Sorumlu: <b>{safe_rev}</b>{html_lib.escape(vid_info)}</span>"
+					f"</div>",
+					unsafe_allow_html=True,
+				)
+			with hdr_c2:
+				if ui.button("✏️ Düzenle", key=f"{base}_edit_pl_{pid}", use_container_width=True):
+					_populate_omaha_editor_from_plan(prefix, person_id, pl, visit_labels, visit_map)
+					ui.rerun(scope="fragment")
+			with hdr_c3:
+				if ui.button("🗑️ Sil", key=f"{base}_del_pl_{pid}", use_container_width=True):
+					delete_omaha_care_plan(connect_db_fn, pid, student_id=person_id)
+					if callable(on_after_mutation_fn):
+						on_after_mutation_fn(person_id)
+					if ui.session_state.get(k_edit_id) == pid:
+						_reset_omaha_editor_state(prefix, person_id, default_nurse)
+					ui.warning("Omaha bakım planı silindi.")
+					ui.rerun(scope="fragment")
+
+			if pl.get("clinical_summary"):
+				sum_txt = str(pl["clinical_summary"])
+				if callable(mask_medical_fn):
+					sum_txt = mask_medical_fn(sum_txt)
+				ui.caption(f"📝 **Klinik Özet:** {sum_txt}")
+
+			col_l, col_r = ui.columns(2)
+			with col_l:
+				with ui.container(border=True):
+					ui.markdown("**🔍 Belirti ve Bulgular**")
+					std_s = list(pl.get("signs_selected") or [])
+					cus_s = list(pl.get("signs_custom") or [])
+					if not std_s and not cus_s:
+						ui.caption("Belirti/bulgu işaretlenmemiş (Sağlığı Geliştirme / Potansiyel).")
+					else:
+						lines_s = [f"- {s}" for s in std_s] + [f"- *(Harici)* {s}" for s in cus_s]
+						body_s = "\n".join(lines_s)
+						if callable(mask_medical_fn):
+							body_s = mask_medical_fn(body_s)
+						ui.markdown(body_s)
+
+			with col_r:
+				with ui.container(border=True):
+					ui.markdown("**🛠️ Planlanan Girişimler (4 Kategori)**")
+					ints_list = list(pl.get("interventions") or [])
+					if not ints_list:
+						ui.caption("Kayıtlı girişim bulunmuyor.")
+					else:
+						by_cat: dict[str, list[str]] = {}
+						for it in ints_list:
+							cat_k = str(it.get("category") or "Diğer")
+							tag = " *(Harici)*" if it.get("is_custom") else ""
+							det_s = f" — {it['custom_detail']}" if it.get("custom_detail") else ""
+							code_p = f"[{it['target_code']}] " if it.get("target_code") else ""
+							by_cat.setdefault(cat_k, []).append(f"  - {code_p}{it.get('target_name') or ''}{tag}{det_s}")
+						md_chunks = []
+						for cat_nm in OMAHA_INTERVENTION_CATEGORIES:
+							if cat_nm in by_cat:
+								md_chunks.append(f"- **{cat_nm}**\n" + "\n".join(by_cat[cat_nm]))
+						out_int_md = "\n".join(md_chunks)
+						if callable(mask_medical_fn):
+							out_int_md = mask_medical_fn(out_int_md)
+						ui.markdown(out_int_md)
+
+			# BDD Değerlendirme Geçmişi & Yeni Ara İzlem / Çıkış Ekleme
+			with ui.container(border=True):
+				ui.markdown("**📊 Sonuç Değerlendirme Ölçeği (BDD: Giriş → Ara İzlem → Çıkış)**")
+				eval_list = list(pl.get("evaluations") or [])
+				if eval_list:
+					ev_rows = [
+						{
+							"Aşama": str(ev.get("eval_stage") or ""),
+							"Tarih": str(ev.get("eval_date") or "")[:16].replace("T", " "),
+							"Bilgi (1-5)": OMAHA_BDD_RUBRIC["knowledge"].get(int(ev["knowledge_score"]), str(ev["knowledge_score"])),
+							"Davranış (1-5)": OMAHA_BDD_RUBRIC["behavior"].get(int(ev["behavior_score"]), str(ev["behavior_score"])),
+							"Durum (1-5)": OMAHA_BDD_RUBRIC["status"].get(int(ev["status_score"]), str(ev["status_score"])),
+							"İzlem Notu": str(ev.get("eval_note") or "—"),
+							"Değerlendiren": str(ev.get("evaluated_by") or "—"),
+						}
+						for ev in eval_list
+					]
+					ui.dataframe(pd.DataFrame(ev_rows), use_container_width=True, hide_index=True)
+
+				ev_c1, ev_c2, ev_c3, ev_c4, ev_c5, ev_c6 = ui.columns([1.05, 1.0, 1.0, 1.0, 1.35, 0.9], vertical_alignment="bottom")
+				score_5 = [1, 2, 3, 4, 5]
+				last_ev = eval_list[-1] if eval_list else {}
+				def_k = clamp_bdd_score(last_ev.get("knowledge_score", 3))
+				def_b = clamp_bdd_score(last_ev.get("behavior_score", 3))
+				def_s = clamp_bdd_score(last_ev.get("status_score", 3))
+				with ev_c1:
+					n_stage = ui.selectbox("Yeni Aşama", ["Ara İzlem", "Çıkış"], key=f"{base}_ev_stg_{pid}")
+				with ev_c2:
+					n_k = ui.selectbox(
+						"Bilgi",
+						score_5,
+						index=score_5.index(def_k),
+						format_func=lambda s: OMAHA_BDD_RUBRIC["knowledge"][int(s)],
+						key=f"{base}_ev_k_{pid}",
+					)
+				with ev_c3:
+					n_b = ui.selectbox(
+						"Davranış",
+						score_5,
+						index=score_5.index(def_b),
+						format_func=lambda s: OMAHA_BDD_RUBRIC["behavior"][int(s)],
+						key=f"{base}_ev_b_{pid}",
+					)
+				with ev_c4:
+					n_s = ui.selectbox(
+						"Durum",
+						score_5,
+						index=score_5.index(def_s),
+						format_func=lambda s: OMAHA_BDD_RUBRIC["status"][int(s)],
+						key=f"{base}_ev_s_{pid}",
+					)
+				with ev_c5:
+					n_note = ui.text_input("İzlem Notu", key=f"{base}_ev_nt_{pid}", placeholder="Kısa değerlendirme notu...")
+				with ev_c6:
+					if ui.button("📈 Puan Ekle", key=f"{base}_ev_add_{pid}", type="primary", use_container_width=True):
+						add_omaha_evaluation(
+							connect_db_fn,
+							plan_id=pid,
+							eval_stage=n_stage,
+							knowledge_score=int(n_k),
+							behavior_score=int(n_b),
+							status_score=int(n_s),
+							eval_note=str(n_note or "").strip(),
+							evaluated_by=str(ui.session_state.get(k_rev) or default_nurse).strip(),
+						)
+						ui.session_state.pop(f"{base}_ev_nt_{pid}", None)
+						if callable(on_after_mutation_fn):
+							on_after_mutation_fn(person_id)
+						ui.success(f"{n_stage} BDD puanlaması kaydedildi.")
+						ui.rerun(scope="fragment")
+
+
+def render_templates_preview_section(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	person_id: int,
+	*,
+	prefix: str = "cp",
+	on_after_mutation_fn: Callable[[int], None] | None = None,
+) -> None:
+	"""
+	'⭐ Şablonlarım' sekmesi görünümü: kayıtlı başlangıç/kurum şablonlarını ve öğrenciye
+	uygulanmış özel şablon kayıtlarını minimalist biçimde listeler (Faz 3 şablon oluşturucu temeli).
+	"""
+	templates = get_care_plan_templates_db(connect_db_fn)
+	records = get_student_custom_template_records(connect_db_fn, person_id)
+
+	ui.markdown("##### ⭐ Kayıtlı Bakım ve İzlem Şablonları")
+	if templates:
+		tpl_rows = [
+			{
+				"Şablon Adı": t["title"],
+				"Tür": t["template_type"],
+				"Kategori": t.get("category_tag") or "Genel",
+				"Alan Sayısı": len(t.get("schema_fields") or []),
+				"Açıklama": str(t.get("description") or "—"),
+			}
+			for t in templates
+		]
+		ui.dataframe(pd.DataFrame(tpl_rows), use_container_width=True, hide_index=True)
+	else:
+		ui.caption("Henüz kayıtlı kişisel bakım şablonu bulunmuyor.")
+
+	ui.markdown("##### 📑 Öğrenciye Uygulanmış Özel Şablon Kayıtları")
+	if not records:
+		ui.caption("Bu kişiye uygulanmış özel şablon kaydı bulunmuyor.")
+		return
+
+	for rec in records:
+		rid = int(rec["id"])
+		r_title = f"📋 {str(rec.get('created_at') or '')[:10]} · {rec['template_title']} ({rec.get('record_status') or 'Aktif - İzlemde'})"
+		with ui.expander(r_title, expanded=False):
+			f_vals = dict(rec.get("field_values") or {})
+			snap = list(rec.get("schema_snapshot") or [])
+			for fld in snap:
+				fk = str(fld.get("key") or "")
+				fl = str(fld.get("label") or fk)
+				fv = f_vals.get(fk, "—")
+				if isinstance(fv, bool):
+					fv = "Evet" if fv else "Hayır"
+				ui.markdown(f"- **{fl}:** {fv if fv != '' else '—'}")
+			if rec.get("extra_notes"):
+				ui.caption(f"📝 **Ek Not:** {rec['extra_notes']}")
+			if ui.button("🗑️ Kaydı Sil", key=f"{prefix}_del_ctrec_{rid}", use_container_width=True):
+				delete_custom_template_record(connect_db_fn, rid, student_id=person_id)
+				if callable(on_after_mutation_fn):
+					on_after_mutation_fn(person_id)
+				ui.warning("Şablon kaydı silindi.")
+				ui.rerun(scope="fragment")
+
