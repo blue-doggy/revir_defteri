@@ -3302,6 +3302,20 @@ MİKTAR | BİRİM | MALIN CİNSİ | FİYAT | TUTAR
         self.assertNotIn("................................", h_flat)
         self.assertIn("2. Hft", h_flat)
         self.assertIn("3. Hft", h_flat)
+        self.assertIn("table-layout: fixed;", h_flat)
+        self.assertIn("<col class='col-date-spec' style='width:82px;'>", h_flat)
+        self.assertEqual(h_flat.count("<col class='col-meal-spec'>"), 2)
+
+        # Adding more meal columns keeps Tarih / Gün locked at 82px while meal columns share remaining space equally
+        h_4slots = caf.build_menu_a4_html(
+            self.connect,
+            year_month="2026-12",
+            active_slots=["Sabah Kahvaltısı", "Öğle Yemeği", "İkindi Ara Öğünü", "Akşam Yemeği"],
+            school_meta=meta_6d,
+            week_list_mode="flat",
+        )
+        self.assertIn("<col class='col-date-spec' style='width:82px;'>", h_4slots)
+        self.assertEqual(h_4slots.count("<col class='col-meal-spec'>"), 4)
 
         docx_flat_txt = _extract_docx_all_text(
             caf.build_menu_a4_docx(self.connect, year_month="2026-12", school_meta=meta_6d, week_list_mode="flat")

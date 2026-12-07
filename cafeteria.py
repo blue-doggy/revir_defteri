@@ -4223,7 +4223,6 @@ def build_menu_a4_html(
 
 	def _build_list_rows_html(seq_days: list[dict[str, Any]], pg_slots: list[str], pg_styles: dict[str, dict[str, Any]]) -> list[str]:
 		out_rows: list[str] = []
-		slot_pct = round(82.0 / max(1, len(pg_slots)), 1)
 		for d in seq_days:
 			d_iso = d["date_iso"]
 			st = pg_styles.get(d_iso, {})
@@ -4242,13 +4241,17 @@ def build_menu_a4_html(
 				)
 			)
 			wk_badge = f" <span class='wk-tag' style='border-color:{acc_hex};color:{fg_hex};'>{wk_num}. Hft</span>" if show_row_wk_badge else ""
-			dt_tr = f"<div class='cell-keep'><div>{d['day_num']:02d}.{mm:02d}.{yy}{wk_badge}</div><small style='color:{fg_hex};'>{html.escape(d['weekday_name'])}</small>{ram_line}</div>"
+			dt_tr = (
+				f"<div class='cell-keep'>"
+				f"<div class='dt-main'>{d['day_num']:02d}.{mm:02d}.{yy}</div>"
+				f"<div class='dt-sub'><small style='color:{fg_hex};'>{html.escape(d['weekday_name'])}</small>{wk_badge}</div>"
+				f"{ram_line}</div>"
+			)
 			day_kcal = 0.0
 			day_carbs = 0.0
 			cells = [f"<td class='col-date' style='background:{bg_hex};color:{fg_hex};border-left:4px solid {acc_hex};'>{dt_tr}</td>"]
 			for sl in pg_slots:
 				rec = plans.get((d_iso, sl))
-				w_attr = f"width:{slot_pct}%;" if len(pg_slots) > 1 else ""
 				if rec and rec.get("dish_names"):
 					day_kcal += _safe_float(rec.get("total_kcal"), 0.0)
 					day_carbs += _safe_float(rec.get("total_carbs_g"), 0.0)
@@ -4259,9 +4262,9 @@ def build_menu_a4_html(
 						show_allergens=show_allergens,
 						show_per_dish_nutrition=show_per_dish_nutrition,
 					)
-					cells.append(f"<td style='background:{bg_hex};{w_attr}'><div class='cell-keep'>{inner_h}</div></td>")
+					cells.append(f"<td class='col-meal' style='background:{bg_hex};'><div class='cell-keep'>{inner_h}</div></td>")
 				else:
-					cells.append(f"<td class='empty-cell' style='background:{bg_hex};{w_attr}'><div class='cell-keep'>—</div></td>")
+					cells.append(f"<td class='col-meal empty-cell' style='background:{bg_hex};'><div class='cell-keep'>—</div></td>")
 			if show_daily_total_col and (show_kcal or show_carbs) and len(pg_slots) > 1:
 				tot_parts = []
 				if show_kcal and day_kcal > 0:
@@ -4272,6 +4275,8 @@ def build_menu_a4_html(
 				cells.append(f"<td class='col-tot' style='background:{bg_hex};color:{fg_hex};'><div class='cell-keep'>{tot_txt}</div></td>")
 			out_rows.append(f"<tr>{''.join(cells)}</tr>")
 		return out_rows
+
+	col_dt_w = "102px" if ramazan_mode else ("74px" if is_compact else "82px")
 
 	for pg_idx, pg in enumerate(page_groups):
 		pg_slots = pg["slots"]
@@ -4308,17 +4313,26 @@ def build_menu_a4_html(
 			pg_title = scope_label
 			pg_sched = ctx_p["schedule_line"]
 
+		has_tot_col = bool(show_daily_total_col and (show_kcal or show_carbs) and len(pg_slots) > 1)
 		if is_grid:
 			wd_cols = sorted({int(d["weekday"]) for d in pg_days}) or [0, 1, 2, 3, 4]
 			hdr_cols = [f"<th>{TR_WEEKDAYS_SHORT[wd]}</th>" for wd in wd_cols]
+			list_colgroup_html = ""
 		else:
 			wd_cols = []
-			hdr_cols = ["<th>Tarih / Gün</th>"] + [
-				f"<th>{html.escape(sl)}" + (f"<br><small style='font-weight:500;opacity:.92'>{html.escape(meal_times[sl])}</small>" if meal_times.get(sl) else "") + "</th>"
+			hdr_cols = ["<th class='col-date'>Tarih / Gün</th>"] + [
+				f"<th class='col-meal'>{html.escape(sl)}" + (f"<br><small style='font-weight:500;opacity:.92'>{html.escape(meal_times[sl])}</small>" if meal_times.get(sl) else "") + "</th>"
 				for sl in pg_slots
 			]
-			if show_daily_total_col and (show_kcal or show_carbs) and len(pg_slots) > 1:
-				hdr_cols.append("<th>Günlük Toplam</th>")
+			if has_tot_col:
+				hdr_cols.append("<th class='col-tot'>Günlük Toplam</th>")
+			list_colgroup_html = (
+				"<colgroup>"
+				f"<col class='col-date-spec' style='width:{col_dt_w};'>"
+				+ "".join("<col class='col-meal-spec'>" for _ in pg_slots)
+				+ ("<col class='col-tot-spec' style='width:78px;'>" if has_tot_col else "")
+				+ "</colgroup>"
+			)
 
 		if eff_week_list_mode == "grouped_weeks" and pg_days:
 			wk_blocks = _group_days_into_week_blocks(pg_days, pg_styles, plans, pg_slots, yy, mm)
@@ -4328,16 +4342,18 @@ def build_menu_a4_html(
 					b_wd_cols = sorted({int(d["weekday"]) for d in wb["days"]}) or wd_cols or [0, 1, 2, 3, 4]
 					b_hdr_cols = [f"<th>{TR_WEEKDAYS_SHORT[wd]}</th>" for wd in b_wd_cols]
 					b_rows = _build_grid_rows_html(wb["days"], b_wd_cols, pg_slots, pg_styles)
+					b_colgroup = ""
 				else:
 					b_hdr_cols = hdr_cols
 					b_rows = _build_list_rows_html(wb["days"], pg_slots, pg_styles)
+					b_colgroup = list_colgroup_html
 				group_sections.append(
 					f"<div class='week-group-block'>"
 					f"<div class='week-group-hdr' style='background:{wb['light_hex']};border-left:5px solid {wb['accent_hex']};color:{wb['date_fg_hex']};'>"
 					f"<span class='week-group-title'><span class='wk-dot' style='background:{wb['accent_hex']};'></span>{html.escape(wb['header_title'])}</span>"
 					f"<span class='week-group-sub'>{len(wb['days'])} Gün · {wb['meal_count']} Öğün</span>"
 					f"</div>"
-					f"<table><thead><tr>{''.join(b_hdr_cols)}</tr></thead><tbody>{''.join(b_rows)}</tbody></table>"
+					f"<table>{b_colgroup}<thead><tr>{''.join(b_hdr_cols)}</tr></thead><tbody>{''.join(b_rows)}</tbody></table>"
 					f"</div>"
 				)
 			body_tables_html = "".join(group_sections)
@@ -4349,7 +4365,7 @@ def build_menu_a4_html(
 				else f"<tr><td colspan='{max(2, len(hdr_cols))}' class='empty-cell'><div class='cell-keep'>Bu dönem için öğün girilmiş gün bulunamadı.</div></td></tr>"
 			)
 			body_tables_html = (
-				f"<table>"
+				f"<table>{list_colgroup_html}"
 				f"<thead><tr>{''.join(hdr_cols)}</tr></thead>"
 				f"<tbody>{tbody_inner}</tbody>"
 				f"</table>"
@@ -4378,8 +4394,7 @@ def build_menu_a4_html(
 	sheet_pad = "6mm 8mm" if is_compact else "9mm 11mm"
 	wk_font = "7.8px" if is_compact else "8.2px"
 	ram_font = "7.8px" if is_compact else "8.5px"
-	tbl_layout = "fixed" if (is_grid or dense_cols) else "auto"
-	col_dt_w = "112px" if ramazan_mode else ("96px" if not show_row_wk_badge else "104px")
+	tbl_layout = "fixed"
 	dish_lh = "1.2" if is_compact else "1.3"
 	pill_font = "7.8px" if (is_compact or dense_cols) else "8.4px"
 	wk_grp_gap = "5px" if is_compact else "7px"
@@ -4428,8 +4443,10 @@ thead {{ display: table-header-group; }}
 tr, td, .cell-keep, .grid-slot-block, .meal-col-box {{ page-break-inside: avoid !important; break-inside: avoid !important; }}
 th, td {{ border: 1px solid #94a3b8; padding: {cell_pad}; vertical-align: top; text-align: left; color: #0f172a; word-wrap: break-word; }}
 th {{ background: #0f766e; color: #fff; font-weight: 700; text-align: center; padding: 3.5px 5px; }}
-.col-date {{ width: {col_dt_w}; font-weight: 700; white-space: nowrap; }}
-.col-tot {{ width: 84px; text-align: center; vertical-align: middle; }}
+.col-date {{ width: {col_dt_w}; min-width: {col_dt_w}; max-width: {col_dt_w}; font-weight: 700; white-space: nowrap; overflow: hidden; }}
+.dt-main {{ line-height: 1.2; }}
+.dt-sub {{ display: flex; flex-wrap: wrap; align-items: center; gap: 2px; line-height: 1.2; }}
+.col-tot {{ width: 78px; min-width: 78px; max-width: 78px; text-align: center; vertical-align: middle; }}
 .grid-dt {{ font-weight: 800; border-bottom: 1px solid rgba(148,163,184,0.65); margin-bottom: 3px; padding-bottom: 2px; font-size: 9.5px; }}
 .grid-slot-block {{ padding: 2px 0; border-bottom: 1px dotted rgba(148,163,184,0.45); }}
 .grid-slot-block:last-child {{ border-bottom: none; padding-bottom: 0; }}
@@ -4793,8 +4810,17 @@ def build_menu_a4_docx(
 		cols_hdr = ["Tarih / Gün"] + slot_hdrs + (["Günlük Toplam"] if show_tot_col else [])
 		tbl = doc.add_table(rows=len(seq_days) + 1, cols=len(cols_hdr))
 		tbl.alignment = dx["WD_TABLE_ALIGNMENT"].CENTER
-		tbl.autofit = True
+		tbl.autofit = False
+		avail_page_cm = (29.7 if is_landscape else 21.0) - (1.7 if is_compact else 2.0)
+		dt_col_cm = 2.55 if ramazan_mode else (1.95 if is_compact else 2.15)
+		tot_col_cm = 2.05 if show_tot_col else 0.0
+		meal_col_cm = max(2.2, (avail_page_cm - dt_col_cm - tot_col_cm) / max(1, len(pg_slots)))
+		col_cm_list = [dt_col_cm] + [meal_col_cm] * len(pg_slots) + ([tot_col_cm] if show_tot_col else [])
+		for ci_w, w_cm_v in enumerate(col_cm_list):
+			tbl.columns[ci_w].width = Cm(w_cm_v)
 		_render_hdr(tbl, cols_hdr)
+		for ci_w, w_cm_v in enumerate(col_cm_list):
+			tbl.cell(0, ci_w).width = Cm(w_cm_v)
 
 		for ri, d in enumerate(seq_days, start=1):
 			_lock_row_split(tbl.rows[ri])
@@ -4807,6 +4833,7 @@ def build_menu_a4_docx(
 			rt_d = ramazan_times.get(d_iso) if ramazan_mode else None
 
 			c0 = tbl.cell(ri, 0)
+			c0.width = Cm(dt_col_cm)
 			_style_docx_cell(dx, c0, bg_w, compact=is_compact, left_accent_hex=acc_w)
 			p0 = c0.paragraphs[0]
 			p0.paragraph_format.space_after = Pt(0)
@@ -4817,11 +4844,11 @@ def build_menu_a4_docx(
 			)
 			wd_short_s = TR_WEEKDAYS_ABBR.get(int(d.get("weekday", 0)), d["weekday_name"][:3])
 			wk_sfx_compact = f" ({wk_num}.H)" if show_row_wk_badge else ""
-			wk_sfx_std = f" ({wk_num}. Hft)" if show_row_wk_badge else ""
+			wk_sfx_std = f" · {wk_num}.H" if show_row_wk_badge else ""
 			dt_lbl = (
 				f"{d['day_num']:02d}.{mm:02d} {wd_short_s}{wk_sfx_compact}"
 				if is_compact
-				else f"{d['day_num']:02d}.{mm:02d}.{yy}{wk_sfx_std}\n{d['weekday_name']}"
+				else f"{d['day_num']:02d}.{mm:02d}.{yy}\n{d['weekday_name']}{wk_sfx_std}"
 			) + ram_txt
 			r0 = p0.add_run(dt_lbl)
 			r0.font.name = "Calibri"
@@ -4833,6 +4860,7 @@ def build_menu_a4_docx(
 			day_carbs = 0.0
 			for si, sl in enumerate(pg_slots, start=1):
 				cell = tbl.cell(ri, si)
+				cell.width = Cm(meal_col_cm)
 				_style_docx_cell(dx, cell, bg_w, compact=is_compact)
 				cp = cell.paragraphs[0]
 				cp.paragraph_format.space_after = Pt(0)
@@ -4847,6 +4875,7 @@ def build_menu_a4_docx(
 
 			if show_tot_col:
 				ct = tbl.cell(ri, len(pg_slots) + 1)
+				ct.width = Cm(tot_col_cm)
 				_style_docx_cell(dx, ct, bg_w, compact=is_compact)
 				pt = ct.paragraphs[0]
 				pt.alignment = dx["WD_ALIGN_PARAGRAPH"].CENTER
@@ -5449,8 +5478,8 @@ def _render_menu_a4_pil_pages(
 
 			# Liste modu (standard / compact_one_page)
 			show_tot_col = show_daily_total_col and (show_kcal or show_carbs) and len(pg_slots) > 1
-			dt_col_w = 186 if ramazan_mode else 166
-			tot_col_w = 118 if show_tot_col else 0
+			dt_col_w = 138 if ramazan_mode else (98 if is_compact else 110)
+			tot_col_w = 112 if show_tot_col else 0
 			rem_w = max(120, inner_w - dt_col_w - tot_col_w)
 			slot_ws = [rem_w // max(1, len(pg_slots))] * len(pg_slots)
 			if slot_ws:
@@ -5525,16 +5554,22 @@ def _render_menu_a4_pil_pages(
 					ty = cur_y + cell_py
 					dt_main = f"{d['day_num']:02d}.{mm:02d}.{yy}"
 					target_draw.text((tx, ty), dt_main, font=f_dt, fill=fg_rgb)
-					if show_row_wk_badge:
-						dm_w, _ = _pil_text_size(target_draw, dt_main, f_dt)
-						wk_txt = f"{wk_num}. Hft"
-						wtw, wth = _pil_text_size(target_draw, wk_txt, f_wk_tag)
-						bx = tx + dm_w + 5
-						if bx + wtw + 8 < cx + dt_col_w - 4:
-							target_draw.rounded_rectangle([bx, ty + 1, bx + wtw + 8, ty + wth + 5], radius=4, fill=(255, 255, 255), outline=acc_rgb, width=1)
-							target_draw.text((bx + 4, ty + 2), wk_txt, font=f_wk_tag, fill=fg_rgb)
 					ty += dt_lh
-					target_draw.text((tx, ty), _clean_pil_text(d["weekday_name"]), font=f_dt_sub, fill=fg_rgb)
+					wd_txt_draw = _clean_pil_text(d["weekday_name"])
+					if show_row_wk_badge:
+						wk_txt = f"{wk_num}.H"
+						wtw, wth = _pil_text_size(target_draw, wk_txt, f_wk_tag)
+						wd_w, _ = _pil_text_size(target_draw, wd_txt_draw, f_dt_sub)
+						if tx + wd_w + 5 + wtw + 6 >= cx + dt_col_w - 3:
+							wd_txt_draw = TR_WEEKDAYS_ABBR.get(int(d.get("weekday", 0)), wd_txt_draw[:3])
+							wd_w, _ = _pil_text_size(target_draw, wd_txt_draw, f_dt_sub)
+						target_draw.text((tx, ty), wd_txt_draw, font=f_dt_sub, fill=fg_rgb)
+						bx = tx + wd_w + 4
+						if bx + wtw + 6 < cx + dt_col_w - 2:
+							target_draw.rounded_rectangle([bx, ty, bx + wtw + 6, ty + wth + 3], radius=3, fill=(255, 255, 255), outline=acc_rgb, width=1)
+							target_draw.text((bx + 3, ty + 1), wk_txt, font=f_wk_tag, fill=fg_rgb)
+					else:
+						target_draw.text((tx, ty), wd_txt_draw, font=f_dt_sub, fill=fg_rgb)
 					ty += dts_lh
 					if ram_lines:
 						ty += 2
