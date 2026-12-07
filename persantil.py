@@ -143,7 +143,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.63.0"
+_DEFAULT_APP_VERSION = "1.64.0"
 
 CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
 
@@ -16346,7 +16346,18 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 	if k_stat not in ui.session_state:
 		ui.session_state[k_stat] = "Aktif - İzlemde"
 
-	care_plan_templates = get_care_plan_templates()
+	care_plan_templates = dict(get_care_plan_templates())
+	for _ut in ocare.get_care_plan_templates_db(connect_db, template_type="NANDA-I"):
+		_ud = dict(_ut.get("default_values") or {})
+		care_plan_templates[f"⭐ [Şablonum] {_ut['title']}"] = {
+			"diagnosis": str(_ud.get("diagnosis") or _ud.get("nursing_diagnosis") or ""),
+			"observed_facts": str(_ud.get("observed_facts") or ""),
+			"goals": str(_ud.get("goals") or ""),
+			"interventions": str(_ud.get("interventions") or ""),
+			"monitoring": str(_ud.get("monitoring") or ""),
+			"escalation": str(_ud.get("escalation") or ""),
+			"status": str(_ud.get("status") or "Aktif - İzlemde"),
+		}
 	template_keys = list(care_plan_templates.keys())
 
 	with ui.expander("➕ Yeni Hemşirelik Bakım Planı Oluştur", expanded=True):
@@ -16610,6 +16621,44 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 				ui.success("Hemşirelik bakım planı başarıyla kaydedildi.")
 				ui.rerun(scope="fragment")
 
+		nt_c1, nt_c2 = ui.columns([3.0, 1.3], vertical_alignment="bottom")
+		with nt_c1:
+			nanda_tpl_title = ui.text_input(
+				"Şablon Adı (Tekrar Kullanmak İçin)",
+				key=f"{prefix}_nanda_tpl_title_{person_id}",
+				placeholder="Örn: Astım Egzersiz İzlem NANDA-I Şablonu",
+			)
+		with nt_c2:
+			if ui.button("⭐ Bunu Şablon Olarak Kaydet", key=f"{prefix}_save_nanda_tpl_btn_{person_id}", use_container_width=True):
+				cur_diag_v = str(ui.session_state.get(k_diag) or "").strip()
+				if not cur_diag_v:
+					ui.error("Şablon olarak kaydetmek için önce hemşirelik tanısı alanını doldurun.")
+				else:
+					eff_nt_title = re.sub(r"\s+", " ", str(nanda_tpl_title or "").strip())
+					if not eff_nt_title:
+						eff_nt_title = f"{cur_diag_v.splitlines()[0][:55]} NANDA-I Şablonu"
+					ocare.save_care_plan_template(
+						connect_db,
+						title=eff_nt_title,
+						template_type="NANDA-I",
+						category_tag="NANDA-I Bakım Planı",
+						description=cur_diag_v.splitlines()[0][:120],
+						schema_fields=[],
+						default_values={
+							"diagnosis": cur_diag_v,
+							"observed_facts": str(ui.session_state.get(k_facts) or "").strip(),
+							"goals": str(ui.session_state.get(k_goals) or "").strip(),
+							"interventions": str(ui.session_state.get(k_interv) or "").strip(),
+							"monitoring": str(ui.session_state.get(k_mon) or "").strip(),
+							"escalation": str(ui.session_state.get(k_esc) or "").strip(),
+							"status": str(ui.session_state.get(k_stat) or "Aktif - İzlemde"),
+						},
+						created_by=str(ui.session_state.get(k_rev) or default_nurse).strip(),
+					)
+					ui.session_state[f"{prefix}_nanda_tpl_title_{person_id}"] = ""
+					ui.success(f"'{eff_nt_title}' şablonlarım bölümüne kaydedildi.")
+					ui.rerun(scope="fragment")
+
 	# Display existing care plans
 	with connect_db() as connection:
 		plans = connection.execute(
@@ -16642,13 +16691,36 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 			card_title = f"{p['created_at'][:10]} · {first_line_diag[:60]}..." if len(first_line_diag) > 60 else f"{p['created_at'][:10]} · {first_line_diag or 'Tanı Girilmedi'}"
 
 			with ui.expander(f"📋 {card_title} ({p_stat})", expanded=False):
-				h_c1, h_c2, h_c3 = ui.columns([2.5, 1.5, 1])
+				h_c1, h_c2, h_c3 = ui.columns([2.7, 1.2, 1.0])
 				with h_c1:
 					ui.markdown(
 						f"<span style='background-color:{bg_col}; color:{fg_col}; font-weight:600; padding:3px 10px; border-radius:12px; border:1px solid {fg_col}; font-size:12px;'>● {p_stat}</span> &nbsp; "
 						f"<small style='color:#64748b;'>Tarih: {p['created_at']} · Sorumlu: <b>{p['reviewed_by'] or 'Belirtilmedi'}</b></small>",
 						unsafe_allow_html=True
 					)
+				with h_c2:
+					if ui.button("⭐ Şablon Yap", key=f"tpl_cp_{prefix}_{p_id}", use_container_width=True):
+						card_nt_title = f"{first_line_diag[:48] or 'NANDA-I'} Şablonu #{p_id}"
+						ocare.save_care_plan_template(
+							connect_db,
+							title=card_nt_title,
+							template_type="NANDA-I",
+							category_tag="NANDA-I Bakım Planı",
+							description=first_line_diag[:120],
+							schema_fields=[],
+							default_values={
+								"diagnosis": str(p["nursing_diagnosis"] or ""),
+								"observed_facts": str(p["observed_facts"] or ""),
+								"goals": str(p["goals"] or ""),
+								"interventions": str(p["interventions"] or ""),
+								"monitoring": str(p["monitoring"] or ""),
+								"escalation": str(p["escalation"] or ""),
+								"status": "Aktif - İzlemde",
+							},
+							created_by=str(p["reviewed_by"] or default_nurse),
+						)
+						ui.success(f"'{card_nt_title}' şablonlarım bölümüne kaydedildi.")
+						ui.rerun(scope="fragment")
 				with h_c3:
 					if ui.button("🗑️ Planı Sil", key=f"del_cp_{prefix}_{p_id}", type="secondary", use_container_width=True):
 						with connect_db() as connection:
@@ -16677,21 +16749,35 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 
 
 def render_care_plan_mode_hub(person_id: int, prefix: str = "cp") -> None:
-	"""Minimalist [ 🩺 NANDA-I | 🌐 Omaha Sistemi | ⭐ Şablonlarım ] mod seçici ve bakım planı merkezi."""
+	"""Minimalist [ 🩺 NANDA-I | 🌐 Omaha Sistemi | ⭐ Şablonlarım ] mod seçici ve hızlı şablon araç çubuğu."""
 	app_cfg = get_app_settings()
 	default_nurse = app_cfg.get("nurse_name", "Okul Revir Sorumlusu")
 	mode_key = f"{prefix}_care_mode_{person_id}"
+	tbase = f"{prefix}_tplm_{person_id}"
 	if mode_key not in ui.session_state:
 		ui.session_state[mode_key] = ocare.CARE_PLAN_MODE_OPTIONS[0]
 
 	with ui.container(border=True):
-		selected_mode = ui.radio(
-			"Bakım Planı Yöntemi",
-			ocare.CARE_PLAN_MODE_OPTIONS,
-			horizontal=True,
-			key=mode_key,
-			label_visibility="collapsed",
-		)
+		tb_c1, tb_c2, tb_c3 = ui.columns([2.8, 1.1, 1.0], vertical_alignment="center")
+		with tb_c1:
+			selected_mode = ui.radio(
+				"Bakım Planı Yöntemi",
+				ocare.CARE_PLAN_MODE_OPTIONS,
+				horizontal=True,
+				key=mode_key,
+				label_visibility="collapsed",
+			)
+		with tb_c2:
+			if ui.button("➕ Yeni Şablon Oluştur", key=f"{prefix}_tb_new_tpl_{person_id}", use_container_width=True):
+				ocare._reset_template_builder_state(tbase)
+				ui.session_state[f"{tbase}_focus"] = "build"
+				ui.session_state[mode_key] = "⭐ Şablonlarım"
+				ui.rerun(scope="fragment")
+		with tb_c3:
+			if ui.button("📋 Şablon Kullan", key=f"{prefix}_tb_use_tpl_{person_id}", use_container_width=True):
+				ui.session_state[f"{tbase}_focus"] = "use"
+				ui.session_state[mode_key] = "⭐ Şablonlarım"
+				ui.rerun(scope="fragment")
 
 	if selected_mode == "🌐 Omaha Sistemi":
 		ocare.render_omaha_care_plan_section(
@@ -16705,11 +16791,15 @@ def render_care_plan_mode_hub(person_id: int, prefix: str = "cp") -> None:
 			mask_medical_fn=lambda s: mask_kvkk_value(s, "medical"),
 		)
 	elif selected_mode == "⭐ Şablonlarım":
-		ocare.render_templates_preview_section(
+		ocare.render_personal_templates_manager(
 			connect_db,
 			person_id,
 			prefix=prefix,
+			default_nurse=default_nurse,
+			compiled_facts_fn=compile_person_clinical_facts,
 			on_after_mutation_fn=sync_after_person_mutation,
+			show_active_plans=is_section_visible("care_active_plans"),
+			mask_medical_fn=lambda s: mask_kvkk_value(s, "medical"),
 		)
 	else:
 		render_nanda_care_plan_editor(person_id, prefix=prefix)

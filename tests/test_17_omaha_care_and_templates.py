@@ -465,5 +465,137 @@ class TestOmahaCarePhase2UI(unittest.TestCase):
             self.assertIn("Astım &amp; İnhaler Okul İzlem Şablonu", out_tpl["main_html"])
 
 
+class TestOmahaCarePhase3TemplatesUI(unittest.TestCase):
+    def test_01_template_builder_apply_and_save_as_template_flows(self) -> None:
+        with isolated_real_db() as (_tmp, _db_p, connect_fn):
+            with connect_fn() as conn:
+                cid = int(conn.execute("INSERT INTO classes(name) VALUES ('8-A')").lastrowid)
+                sid = int(
+                    conn.execute(
+                        """INSERT INTO students(class_id, person_type, student_no, full_name, sex, birth_date)
+                           VALUES (?, 'Öğrenci', '801', 'Bora Demir', 'E', '2012-06-15')""",
+                        (cid,),
+                    ).lastrowid
+                )
+            persantil.clear_all_data_caches()
+            revir_ui.reset_session()
+
+            tbase = f"main_hp_tplm_{sid}"
+
+            # 1) Click top toolbar "➕ Yeni Şablon Oluştur"
+            out_new = revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                {"action": "click", "key": f"main_hp_tb_new_tpl_{sid}"},
+            )
+            self.assertNotIn("Çalışma Zamanı Hatası", out_new["main_html"])
+            self.assertEqual(revir_ui.session_state.get(f"main_hp_care_mode_{sid}"), "⭐ Şablonlarım")
+            self.assertEqual(revir_ui.session_state.get(f"{tbase}_focus"), "build")
+
+            # 2) Build a 3-field custom template via UI buttons
+            revir_ui.session_state[f"{tbase}_bld_title"] = "Skolyoz Postür İzlem Formu"
+            revir_ui.session_state[f"{tbase}_bld_cat"] = "Ortopedi"
+            revir_ui.session_state[f"{tbase}_bld_desc"] = "Okul skolyoz taraması takip şablonu"
+
+            revir_ui.session_state[f"{tbase}_new_flbl"] = "Adams Testi Bulgusu"
+            revir_ui.session_state[f"{tbase}_new_ftype"] = "Seçenek Listesi"
+            revir_ui.session_state[f"{tbase}_new_fopts"] = "Normal, Asimetri Şüphesi, Ortopedi Sevki"
+            revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                {"action": "click", "key": f"{tbase}_add_fld_btn"},
+            )
+
+            revir_ui.session_state[f"{tbase}_new_flbl"] = "Çanta Ağırlık Kontrolü Yapıldı"
+            revir_ui.session_state[f"{tbase}_new_ftype"] = "Onay Kutusu"
+            revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                {"action": "click", "key": f"{tbase}_add_fld_btn"},
+            )
+            self.assertEqual(len(revir_ui.session_state.get(f"{tbase}_bld_fields") or []), 2)
+
+            out_saved_tpl = revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                {"action": "click", "key": f"{tbase}_save_tpl_btn"},
+            )
+            self.assertNotIn("Çalışma Zamanı Hatası", out_saved_tpl["main_html"])
+            new_tid = int(revir_ui.session_state[f"{tbase}_sel_tid"])
+            saved_tpl = ocare.get_care_plan_template_by_id(connect_fn, new_tid)
+            assert saved_tpl is not None
+            self.assertEqual(saved_tpl["title"], "Skolyoz Postür İzlem Formu")
+
+            # 3) Fill and apply the custom template to the student + extra note
+            k0 = saved_tpl["schema_fields"][0]["key"]
+            k1 = saved_tpl["schema_fields"][1]["key"]
+            revir_ui.session_state[f"{tbase}_fv_{new_tid}_{k0}"] = "Asimetri Şüphesi"
+            revir_ui.session_state[f"{tbase}_fv_{new_tid}_{k1}"] = True
+            revir_ui.session_state[f"{tbase}_rec_extra"] = "Veliye ortopedi muayenesi bilgi notu gönderildi."
+            out_rec = revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                {"action": "click", "key": f"{tbase}_save_rec_btn"},
+            )
+            self.assertNotIn("Çalışma Zamanı Hatası", out_rec["main_html"])
+            recs = ocare.get_student_custom_template_records(connect_fn, sid)
+            self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0]["field_values"][k0], "Asimetri Şüphesi")
+            self.assertTrue(recs[0]["field_values"][k1])
+            self.assertIn("ortopedi", recs[0]["extra_notes"])
+
+            # 4) Save filled NANDA-I form as personal template & re-apply from Şablonlarım
+            revir_ui.session_state[f"main_hp_care_mode_{sid}"] = "🩺 NANDA-I"
+            revir_ui.session_state[f"main_hp_diag_{sid}"] = "Fiziksel Mobilitede Bozulma Riski"
+            revir_ui.session_state[f"main_hp_goals_{sid}"] = "Doğru postür alışkanlığı kazanması"
+            revir_ui.session_state[f"main_hp_interv_{sid}"] = "Ergonomi eğitimi"
+            revir_ui.session_state[f"main_hp_nanda_tpl_title_{sid}"] = "Postür NANDA Şablonum"
+            out_nt = revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                {"action": "click", "key": f"main_hp_save_nanda_tpl_btn_{sid}"},
+            )
+            self.assertNotIn("Çalışma Zamanı Hatası", out_nt["main_html"])
+            nanda_tpls = ocare.get_care_plan_templates_db(connect_fn, template_type="NANDA-I")
+            self.assertEqual(len(nanda_tpls), 1)
+            self.assertEqual(nanda_tpls[0]["title"], "Postür NANDA Şablonum")
+
+            # Clear NANDA diag, go to Şablonlarım, select NANDA template, and transfer back to NANDA-I
+            revir_ui.session_state[f"main_hp_diag_{sid}"] = ""
+            revir_ui.session_state[f"main_hp_care_mode_{sid}"] = "⭐ Şablonlarım"
+            revir_ui.session_state[f"{tbase}_sel_tid"] = int(nanda_tpls[0]["id"])
+            out_apply_nt = revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                {"action": "click", "key": f"{tbase}_apply_nanda_tpl"},
+            )
+            self.assertNotIn("Çalışma Zamanı Hatası", out_apply_nt["main_html"])
+            self.assertEqual(revir_ui.session_state.get(f"main_hp_care_mode_{sid}"), "🩺 NANDA-I")
+            self.assertEqual(
+                revir_ui.session_state.get(f"main_hp_diag_{sid}"),
+                "Fiziksel Mobilitede Bozulma Riski",
+            )
+
+            # 5) Save filled Omaha form as personal template & re-apply from Şablonlarım
+            obase = f"main_hp_omh_{sid}"
+            revir_ui.session_state[f"main_hp_care_mode_{sid}"] = "🌐 Omaha Sistemi"
+            revir_ui.session_state[f"{obase}_prob"] = "25"
+            revir_ui.session_state[f"{obase}_scope"] = "Birey"
+            revir_ui.session_state[f"{obase}_status"] = "Potansiyel"
+            revir_ui.session_state[f"{obase}_save_tpl_title"] = "Skolyoz Omaha Şablonum"
+            out_ot = revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                {"action": "click", "key": f"{obase}_save_as_tpl_btn"},
+            )
+            self.assertNotIn("Çalışma Zamanı Hatası", out_ot["main_html"])
+            omaha_tpls = ocare.get_care_plan_templates_db(connect_fn, template_type="Omaha")
+            self.assertEqual(len(omaha_tpls), 1)
+
+            revir_ui.session_state[f"{obase}_prob"] = "22"
+            revir_ui.session_state[f"main_hp_care_mode_{sid}"] = "⭐ Şablonlarım"
+            revir_ui.session_state[f"{tbase}_sel_tid"] = int(omaha_tpls[0]["id"])
+            out_apply_ot = revir_ui.run_action_headless(
+                lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                {"action": "click", "key": f"{tbase}_apply_omh_tpl"},
+            )
+            self.assertNotIn("Çalışma Zamanı Hatası", out_apply_ot["main_html"])
+            self.assertEqual(revir_ui.session_state.get(f"main_hp_care_mode_{sid}"), "🌐 Omaha Sistemi")
+            self.assertEqual(revir_ui.session_state.get(f"{obase}_prob"), "25")
+            self.assertEqual(revir_ui.session_state.get(f"{obase}_status"), "Potansiyel")
+
+
 if __name__ == "__main__":
     unittest.main()

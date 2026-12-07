@@ -2029,6 +2029,45 @@ def render_omaha_care_plan_section(
 				key=f"{base}_save_btn",
 			)
 
+		# Doldurulmuş Omaha planını kişisel şablon olarak kaydetme şeridi
+		st_c1, st_c2 = ui.columns([3.0, 1.3], vertical_alignment="bottom")
+		with st_c1:
+			tpl_save_title = ui.text_input(
+				"Şablon Adı (Tekrar Kullanmak İçin)",
+				key=f"{base}_save_tpl_title",
+				placeholder=f"Örn: [{active_prob['code']}] {active_prob['name']} ({sel_scope}) İzlem Şablonu",
+			)
+		with st_c2:
+			if ui.button("⭐ Bunu Şablon Olarak Kaydet", key=f"{base}_save_as_tpl_btn", use_container_width=True):
+				eff_tpl_title = re.sub(r"\s+", " ", str(tpl_save_title or "").strip())
+				if not eff_tpl_title:
+					eff_tpl_title = f"[{active_prob['code']}] {active_prob['name']} ({sel_scope} · {sel_status}) Omaha Şablonu"
+				save_care_plan_template(
+					connect_db_fn,
+					title=eff_tpl_title,
+					template_type="Omaha",
+					category_tag=active_prob["domain_name"],
+					description=f"[{active_prob['code']}] {active_prob['name']} — {sel_scope} / {sel_status}",
+					schema_fields=[],
+					default_values={
+						"problem_code": active_prob["code"],
+						"scope_modifier": sel_scope,
+						"status_modifier": sel_status,
+						"signs_selected": list(selected_std_signs or []),
+						"signs_custom": list(ui.session_state.get(k_cus_list) or []),
+						"interventions": list(ui.session_state.get(k_int_buf) or []),
+						"clinical_summary": str(val_summary or "").strip(),
+						"plan_status": val_pstat,
+						"bdd_k": int(val_bdd_k),
+						"bdd_b": int(val_bdd_b),
+						"bdd_s": int(val_bdd_s),
+					},
+					created_by=str(val_rev or default_nurse).strip(),
+				)
+				ui.session_state[f"{base}_save_tpl_title"] = ""
+				ui.success(f"'{eff_tpl_title}' kişisel şablonlara kaydedildi.")
+				ui.rerun(scope="fragment")
+
 		if save_clicked:
 			# Sağlığı Geliştirme dışındaki Mevcut durumda en az 1 belirti veya girişim uyarısı/kontrolü
 			final_custom_signs = list(ui.session_state.get(k_cus_list) or [])
@@ -2098,7 +2137,7 @@ def render_omaha_care_plan_section(
 			safe_dt = html_lib.escape(str(pl.get("updated_at") or pl.get("created_at") or ""))
 			vid_info = f" · Başvuru #{pl['visit_id']}" if pl.get("visit_id") else ""
 
-			hdr_c1, hdr_c2, hdr_c3 = ui.columns([3.4, 0.8, 0.8], vertical_alignment="center")
+			hdr_c1, hdr_c2, hdr_c3, hdr_c4 = ui.columns([2.8, 0.9, 0.75, 0.75], vertical_alignment="center")
 			with hdr_c1:
 				ui.markdown(
 					f"<div style='display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:12.5px;'>"
@@ -2110,10 +2149,47 @@ def render_omaha_care_plan_section(
 					unsafe_allow_html=True,
 				)
 			with hdr_c2:
+				if ui.button("⭐ Şablon Yap", key=f"{base}_tpl_pl_{pid}", help="Bu Omaha planını kişisel şablonlara kaydet", use_container_width=True):
+					first_ev = (pl.get("evaluations") or [{}])[0]
+					card_tpl_title = f"[{pl['problem_code']}] {pl['problem_name']} ({pl['scope_modifier']}) Şablonu #{pid}"
+					save_care_plan_template(
+						connect_db_fn,
+						title=card_tpl_title,
+						template_type="Omaha",
+						category_tag=str(pl.get("domain_name") or "Omaha"),
+						description=str(pl.get("clinical_summary") or f"[{pl['problem_code']}] {pl['problem_name']}"),
+						schema_fields=[],
+						default_values={
+							"problem_code": str(pl["problem_code"]),
+							"scope_modifier": str(pl.get("scope_modifier") or "Birey"),
+							"status_modifier": str(pl.get("status_modifier") or "Mevcut"),
+							"signs_selected": list(pl.get("signs_selected") or []),
+							"signs_custom": list(pl.get("signs_custom") or []),
+							"interventions": [
+								{
+									"category": str(it.get("category") or OMAHA_INTERVENTION_CATEGORIES[0]),
+									"target_code": str(it.get("target_code") or ""),
+									"target_name": str(it.get("target_name") or ""),
+									"custom_detail": str(it.get("custom_detail") or ""),
+									"is_custom": bool(it.get("is_custom")),
+								}
+								for it in (pl.get("interventions") or [])
+							],
+							"clinical_summary": str(pl.get("clinical_summary") or ""),
+							"plan_status": "Aktif - İzlemde",
+							"bdd_k": clamp_bdd_score(first_ev.get("knowledge_score", 3)),
+							"bdd_b": clamp_bdd_score(first_ev.get("behavior_score", 3)),
+							"bdd_s": clamp_bdd_score(first_ev.get("status_score", 3)),
+						},
+						created_by=str(pl.get("reviewed_by") or default_nurse),
+					)
+					ui.success(f"'{card_tpl_title}' şablonlarım bölümüne kaydedildi.")
+					ui.rerun(scope="fragment")
+			with hdr_c3:
 				if ui.button("✏️ Düzenle", key=f"{base}_edit_pl_{pid}", use_container_width=True):
 					_populate_omaha_editor_from_plan(prefix, person_id, pl, visit_labels, visit_map)
 					ui.rerun(scope="fragment")
-			with hdr_c3:
+			with hdr_c4:
 				if ui.button("🗑️ Sil", key=f"{base}_del_pl_{pid}", use_container_width=True):
 					delete_omaha_care_plan(connect_db_fn, pid, student_id=person_id)
 					if callable(on_after_mutation_fn):
@@ -2239,36 +2315,414 @@ def render_omaha_care_plan_section(
 						ui.rerun(scope="fragment")
 
 
-def render_templates_preview_section(
+def apply_omaha_template_to_editor_state(
+	prefix: str,
+	person_id: int,
+	default_values: dict[str, Any],
+) -> None:
+	"""Kayıtlı bir 'Omaha' şablonunun varsayılan değerlerini Omaha formunun oturum durumuna yükler."""
+	base = f"{prefix}_omh_{person_id}"
+	p_code = str(default_values.get("problem_code") or "22").zfill(2)
+	prob = OMAHA_PROBLEMS_BY_CODE.get(p_code)
+	if prob and not prob.get("is_school_priority"):
+		ui.session_state[f"{base}_fmode"] = _PROBLEM_FILTER_ALL
+	ui.session_state[f"{base}_dom"] = "ALL"
+	ui.session_state[f"{base}_q"] = ""
+	ui.session_state.pop(f"{base}_edit_id", None)
+	ui.session_state[f"{base}_prob"] = p_code
+	ui.session_state[f"{base}_scope"] = str(default_values.get("scope_modifier") or "Birey")
+	ui.session_state[f"{base}_status"] = str(default_values.get("status_modifier") or "Mevcut")
+	ui.session_state[f"{base}_signs_sel"] = list(default_values.get("signs_selected") or [])
+	cus_s = list(default_values.get("signs_custom") or [])
+	ui.session_state[f"{base}_custom_signs_list"] = cus_s
+	ui.session_state[f"{base}_custom_signs_ms"] = list(cus_s)
+	ui.session_state[f"{base}_interventions_buf"] = [
+		dict(it) for it in (default_values.get("interventions") or []) if isinstance(it, dict)
+	]
+	ui.session_state[f"{base}_summary"] = str(default_values.get("clinical_summary") or "")
+	ui.session_state[f"{base}_plan_stat"] = str(default_values.get("plan_status") or "Aktif - İzlemde")
+	ui.session_state[f"{base}_bdd_k"] = clamp_bdd_score(default_values.get("bdd_k", 3))
+	ui.session_state[f"{base}_bdd_b"] = clamp_bdd_score(default_values.get("bdd_b", 3))
+	ui.session_state[f"{base}_bdd_s"] = clamp_bdd_score(default_values.get("bdd_s", 3))
+	ui.session_state[f"{prefix}_care_mode_{person_id}"] = "🌐 Omaha Sistemi"
+
+
+def apply_nanda_template_to_editor_state(
+	prefix: str,
+	person_id: int,
+	default_values: dict[str, Any],
+	*,
+	compiled_facts: str = "",
+) -> None:
+	"""Kayıtlı bir 'NANDA-I' şablonunun değerlerini NANDA-I formunun oturum durumuna yükler."""
+	ui.session_state[f"{prefix}_diag_{person_id}"] = str(default_values.get("diagnosis") or default_values.get("nursing_diagnosis") or "")
+	tpl_facts = str(default_values.get("observed_facts") or "").strip()
+	if compiled_facts and tpl_facts:
+		ui.session_state[f"{prefix}_facts_{person_id}"] = f"{compiled_facts.strip()}\n\n[Şablon Klinik Olgusu]: {tpl_facts}"
+	elif tpl_facts:
+		ui.session_state[f"{prefix}_facts_{person_id}"] = tpl_facts
+	elif compiled_facts:
+		ui.session_state[f"{prefix}_facts_{person_id}"] = compiled_facts
+	ui.session_state[f"{prefix}_goals_{person_id}"] = str(default_values.get("goals") or "")
+	ui.session_state[f"{prefix}_interv_{person_id}"] = str(default_values.get("interventions") or "")
+	ui.session_state[f"{prefix}_mon_{person_id}"] = str(default_values.get("monitoring") or "")
+	ui.session_state[f"{prefix}_esc_{person_id}"] = str(default_values.get("escalation") or "")
+	ui.session_state[f"{prefix}_stat_{person_id}"] = str(default_values.get("status") or "Aktif - İzlemde")
+	ui.session_state[f"{prefix}_care_mode_{person_id}"] = "🩺 NANDA-I"
+
+
+def _reset_template_builder_state(tbase: str) -> None:
+	for sfx in (
+		"bld_edit_id",
+		"bld_title",
+		"bld_cat",
+		"bld_desc",
+		"bld_fields",
+		"new_flbl",
+		"new_fopts",
+	):
+		ui.session_state.pop(f"{tbase}_{sfx}", None)
+	ui.session_state[f"{tbase}_new_ftype"] = TEMPLATE_FIELD_TYPES[0]
+
+
+def render_personal_templates_manager(
 	connect_db_fn: Callable[[], sqlite3.Connection],
 	person_id: int,
 	*,
 	prefix: str = "cp",
+	default_nurse: str = "Okul Revir Sorumlusu",
+	compiled_facts_fn: Callable[[int], str] | None = None,
 	on_after_mutation_fn: Callable[[int], None] | None = None,
+	show_active_plans: bool = True,
+	mask_medical_fn: Callable[[str], str] | None = None,
 ) -> None:
 	"""
-	'⭐ Şablonlarım' sekmesi görünümü: kayıtlı başlangıç/kurum şablonlarını ve öğrenciye
-	uygulanmış özel şablon kayıtlarını minimalist biçimde listeler (Faz 3 şablon oluşturucu temeli).
+	Faz 3 Kişisel Şablon Yöneticisi ('⭐ Şablonlarım'):
+	- Kayıtlı 'Özel Form', 'Omaha' ve 'NANDA-I' şablonlarını seçip öğrenciye uygulama veya ilgili forma aktarma
+	- Dinamik alan şeması oluşturucu (Kısa Metin, Uzun Metin, Seçenek Listesi, Onay Kutusu) ile yeni şablon üretme/düzenleme/silme
+	- Öğrenciye uygulanmış özel şablon kayıtlarını ek notlarla görüntüleme, düzenleme ve silme
 	"""
+	tbase = f"{prefix}_tplm_{person_id}"
+	focus_key = f"{tbase}_focus"  # "use" veya "build"
+	focus_mode = str(ui.session_state.get(focus_key) or "use")
+
 	templates = get_care_plan_templates_db(connect_db_fn)
+	tpl_by_id = {int(t["id"]): t for t in templates}
+	visit_labels, visit_map = _load_recent_student_visits(connect_db_fn, person_id)
+
+	# --- 1. ŞABLON KULLAN VE ÖĞRENCİYE UYGULA ---
+	with ui.expander("📋 Şablon Kullan ve Kişiye Uygula", expanded=(focus_mode != "build")):
+		if not templates:
+			ui.caption("Henüz kayıtlı şablon bulunmuyor. Aşağıdaki **➕ Yeni Özel Şablon Oluştur** bölümünden kendi şablonunuzu ekleyebilirsiniz.")
+		else:
+			tpl_ids = [int(t["id"]) for t in templates]
+			k_sel_tid = f"{tbase}_sel_tid"
+			if k_sel_tid not in ui.session_state or ui.session_state[k_sel_tid] not in tpl_by_id:
+				ui.session_state[k_sel_tid] = tpl_ids[0]
+
+			def _fmt_tpl(tid: int) -> str:
+				tobj = tpl_by_id.get(int(tid))
+				if not tobj:
+					return str(tid)
+				cat_lbl = f" · {tobj['category_tag']}" if tobj.get("category_tag") else ""
+				return f"[{tobj['template_type']}] {tobj['title']}{cat_lbl}"
+
+			sel_c1, sel_c2, sel_c3 = ui.columns([3.1, 0.95, 0.85], vertical_alignment="bottom")
+			with sel_c1:
+				picked_tid = int(
+					ui.selectbox(
+						"Uygulanacak Şablonu Seçin",
+						tpl_ids,
+						format_func=_fmt_tpl,
+						key=k_sel_tid,
+					)
+				)
+			active_tpl = tpl_by_id.get(picked_tid, templates[0])
+			with sel_c2:
+				if ui.button(
+					"✏️ Şablonu Düzenle",
+					key=f"{tbase}_edit_tpl_btn",
+					disabled=(active_tpl["template_type"] != "Özel Form"),
+					help="Özel form şablonunun alanlarını aşağıdaki düzenleyiciye yükler",
+					use_container_width=True,
+				):
+					ui.session_state[f"{tbase}_bld_edit_id"] = int(active_tpl["id"])
+					ui.session_state[f"{tbase}_bld_title"] = str(active_tpl["title"])
+					ui.session_state[f"{tbase}_bld_cat"] = str(active_tpl.get("category_tag") or "Genel")
+					ui.session_state[f"{tbase}_bld_desc"] = str(active_tpl.get("description") or "")
+					ui.session_state[f"{tbase}_bld_fields"] = [dict(f) for f in (active_tpl.get("schema_fields") or [])]
+					ui.session_state[focus_key] = "build"
+					ui.rerun(scope="fragment")
+			with sel_c3:
+				if ui.button("🗑️ Şablonu Sil", key=f"{tbase}_del_tpl_btn", use_container_width=True):
+					deleted_title = active_tpl["title"]
+					delete_care_plan_template(connect_db_fn, int(active_tpl["id"]))
+					ui.session_state.pop(k_sel_tid, None)
+					if ui.session_state.get(f"{tbase}_bld_edit_id") == int(active_tpl["id"]):
+						_reset_template_builder_state(tbase)
+					ui.warning(f"'{deleted_title}' şablonu silindi.")
+					ui.rerun(scope="fragment")
+
+			if active_tpl.get("description"):
+				ui.caption(f"ℹ️ {active_tpl['description']}")
+
+			t_type = str(active_tpl.get("template_type") or "Özel Form")
+			if t_type == "Omaha":
+				defs = dict(active_tpl.get("default_values") or {})
+				p_cd = str(defs.get("problem_code") or "22").zfill(2)
+				p_nm = OMAHA_PROBLEMS_BY_CODE.get(p_cd, {}).get("name", p_cd)
+				s_cnt = len(defs.get("signs_selected") or []) + len(defs.get("signs_custom") or [])
+				i_cnt = len(defs.get("interventions") or [])
+				ui.markdown(
+					f"<div style='background:var(--card-bg); border:1px solid var(--line); border-radius:8px; padding:8px 12px; font-size:13px; margin-bottom:8px;'>"
+					f"<b style='color:var(--teal);'>🌐 Omaha Şablon Özeti:</b> [{html_lib.escape(p_cd)}] {html_lib.escape(p_nm)} · "
+					f"{html_lib.escape(str(defs.get('scope_modifier') or 'Birey'))} / {html_lib.escape(str(defs.get('status_modifier') or 'Mevcut'))} · "
+					f"{s_cnt} belirti · {i_cnt} girişim</div>",
+					unsafe_allow_html=True,
+				)
+				if ui.button("🚀 Bu Şablonu Omaha Formuna Aktar", type="primary", use_container_width=True, key=f"{tbase}_apply_omh_tpl"):
+					apply_omaha_template_to_editor_state(prefix, person_id, defs)
+					ui.success(f"'{active_tpl['title']}' Omaha formuna aktarıldı; kontrol edip kaydedebilirsiniz.")
+					ui.rerun(scope="fragment")
+
+			elif t_type == "NANDA-I":
+				defs = dict(active_tpl.get("default_values") or {})
+				diag_preview = str(defs.get("diagnosis") or defs.get("nursing_diagnosis") or "—")[:120]
+				ui.markdown(
+					f"<div style='background:var(--card-bg); border:1px solid var(--line); border-radius:8px; padding:8px 12px; font-size:13px; margin-bottom:8px;'>"
+					f"<b style='color:var(--teal);'>🩺 NANDA-I Şablon Özeti:</b> {html_lib.escape(diag_preview)}</div>",
+					unsafe_allow_html=True,
+				)
+				if ui.button("🚀 Bu Şablonu NANDA-I Formuna Aktar", type="primary", use_container_width=True, key=f"{tbase}_apply_nanda_tpl"):
+					c_facts = compiled_facts_fn(person_id) if callable(compiled_facts_fn) else ""
+					apply_nanda_template_to_editor_state(prefix, person_id, defs, compiled_facts=c_facts)
+					ui.success(f"'{active_tpl['title']}' NANDA-I formuna aktarıldı; kontrol edip kaydedebilirsiniz.")
+					ui.rerun(scope="fragment")
+
+			else:
+				# Dinamik 'Özel Form' Uygulama Ekranı
+				edit_rec_id: int | None = ui.session_state.get(f"{tbase}_rec_edit_id")
+				if edit_rec_id is not None:
+					schema_fields = list(ui.session_state.get(f"{tbase}_rec_edit_schema") or active_tpl.get("schema_fields") or [])
+					eff_form_title = str(ui.session_state.get(f"{tbase}_rec_edit_title") or active_tpl["title"])
+					ui.caption(f"✏️ **Düzenlenen Kayıt:** #{edit_rec_id} · {eff_form_title}")
+				else:
+					schema_fields = list(active_tpl.get("schema_fields") or [])
+					eff_form_title = str(active_tpl["title"])
+
+				collected_values: dict[str, Any] = {}
+				for fld in schema_fields:
+					fk = str(fld.get("key") or "")
+					fl = str(fld.get("label") or fk)
+					ft = str(fld.get("type") or "Kısa Metin")
+					fopts = [str(o) for o in (fld.get("options") or []) if str(o).strip()]
+					w_key = f"{tbase}_fv_{picked_tid if edit_rec_id is None else f'edit_{edit_rec_id}'}_{fk}"
+					if ft == "Uzun Metin":
+						collected_values[fk] = ui.text_area(fl, height=76, key=w_key)
+					elif ft == "Seçenek Listesi":
+						eff_opts = fopts if fopts else ["Belirtilmedi"]
+						collected_values[fk] = ui.selectbox(fl, eff_opts, key=w_key)
+					elif ft == "Onay Kutusu":
+						collected_values[fk] = bool(ui.checkbox(fl, key=w_key))
+					else:
+						collected_values[fk] = ui.text_input(fl, key=w_key)
+
+				k_rec_extra = f"{tbase}_rec_extra"
+				k_rec_visit = f"{tbase}_rec_visit"
+				k_rec_rev = f"{tbase}_rec_rev"
+				k_rec_stat = f"{tbase}_rec_stat"
+				if k_rec_rev not in ui.session_state or not ui.session_state[k_rec_rev]:
+					ui.session_state[k_rec_rev] = default_nurse
+				if k_rec_stat not in ui.session_state:
+					ui.session_state[k_rec_stat] = "Aktif - İzlemde"
+
+				extra_val = ui.text_area(
+					"Ek Klinik Not / Öğrenciye Özgü Açıklama (İsteğe Bağlı)",
+					height=68,
+					key=k_rec_extra,
+					placeholder="Şablon alanlarına ek olarak öğrenciye, veliye veya öğretmene özel takip notu...",
+				)
+				rc1, rc2, rc3 = ui.columns([1.6, 1.3, 1.2])
+				with rc1:
+					rec_visit_lbl = ui.selectbox("İlişkili Revir Başvurusu (İsteğe Bağlı)", visit_labels, key=k_rec_visit)
+				with rc2:
+					rec_rev_val = ui.text_input("Sorumlu Sağlık Personeli", key=k_rec_rev, placeholder=default_nurse)
+				with rc3:
+					rec_stat_val = ui.selectbox("Kayıt Durumu", OMAHA_PLAN_STATUS_OPTIONS, key=k_rec_stat)
+
+				if edit_rec_id is not None:
+					b_c1, b_c2 = ui.columns([3.0, 1.0])
+					with b_c1:
+						rec_save_clicked = ui.button("💾 Şablon Kaydını Güncelle", type="primary", use_container_width=True, key=f"{tbase}_save_rec_btn")
+					with b_c2:
+						if ui.button("✖️ İptal", use_container_width=True, key=f"{tbase}_cancel_rec_edit"):
+							for k_cl in list(ui.session_state.keys()):
+								if str(k_cl).startswith(f"{tbase}_fv_edit_"):
+									ui.session_state.pop(k_cl, None)
+							for sfx in ("rec_edit_id", "rec_edit_schema", "rec_edit_title", "rec_extra", "rec_visit"):
+								ui.session_state.pop(f"{tbase}_{sfx}", None)
+							ui.rerun(scope="fragment")
+				else:
+					rec_save_clicked = ui.button("💾 Şablon Kaydını Öğrenciye Kaydet", type="primary", use_container_width=True, key=f"{tbase}_save_rec_btn")
+
+				if rec_save_clicked:
+					save_custom_template_record(
+						connect_db_fn,
+						student_id=person_id,
+						template_id=int(active_tpl["id"]) if edit_rec_id is None else ui.session_state.get(f"{tbase}_rec_edit_tpl_id"),
+						visit_id=visit_map.get(rec_visit_lbl),
+						template_title=eff_form_title,
+						schema_snapshot=schema_fields,
+						field_values=collected_values,
+						extra_notes=str(extra_val or "").strip(),
+						record_status=str(rec_stat_val or "Aktif - İzlemde"),
+						reviewed_by=str(rec_rev_val or default_nurse).strip(),
+						record_id=edit_rec_id,
+					)
+					if callable(on_after_mutation_fn):
+						on_after_mutation_fn(person_id)
+					prefix_clean = f"{tbase}_fv_{picked_tid}_" if edit_rec_id is None else f"{tbase}_fv_edit_{edit_rec_id}_"
+					for k_cl in list(ui.session_state.keys()):
+						if str(k_cl).startswith(prefix_clean):
+							ui.session_state.pop(k_cl, None)
+					for sfx in ("rec_edit_id", "rec_edit_tpl_id", "rec_edit_schema", "rec_edit_title", "rec_extra", "rec_visit"):
+						ui.session_state.pop(f"{tbase}_{sfx}", None)
+					ui.success("Özel şablon kaydı öğrenci dosyasına kaydedildi.")
+					ui.rerun(scope="fragment")
+
+	# --- 2. YENİ ÖZEL ŞABLON OLUŞTUR / DÜZENLE (DİNAMİK ALAN ŞEMASI) ---
+	bld_edit_id: int | None = ui.session_state.get(f"{tbase}_bld_edit_id")
+	bld_exp_title = (
+		f"✏️ Özel Şablonu Düzenle (#{bld_edit_id})"
+		if bld_edit_id is not None
+		else "➕ Yeni Özel Şablon Oluştur (Kendi Başlıklarınızı Belirleyin)"
+	)
+	with ui.expander(bld_exp_title, expanded=(focus_mode == "build" or bld_edit_id is not None)):
+		k_bt = f"{tbase}_bld_title"
+		k_bc = f"{tbase}_bld_cat"
+		k_bd = f"{tbase}_bld_desc"
+		k_bf = f"{tbase}_bld_fields"
+		if k_bf not in ui.session_state:
+			ui.session_state[k_bf] = []
+		if f"{tbase}_new_ftype" not in ui.session_state:
+			ui.session_state[f"{tbase}_new_ftype"] = TEMPLATE_FIELD_TYPES[0]
+
+		m1, m2 = ui.columns([2.4, 1.4])
+		with m1:
+			b_title = ui.text_input("Şablon Adı", key=k_bt, placeholder="Örn: Epilepsi Nöbet İzlem Formu")
+		with m2:
+			b_cat = ui.text_input("Kategori Etiketi", key=k_bc, placeholder="Örn: Nöroloji / Kronik İzlem")
+		b_desc = ui.text_input("Kısa Açıklama (İsteğe Bağlı)", key=k_bd, placeholder="Bu şablonun kullanım amacı...")
+
+		ui.markdown("###### 🧩 Şablon Alanları (Kısa Metin · Uzun Metin · Seçenek Listesi · Onay Kutusu)")
+		fa1, fa2, fa3, fa4 = ui.columns([1.8, 1.3, 1.7, 0.8], vertical_alignment="bottom")
+		with fa1:
+			new_flbl = ui.text_input("Alan Başlığı", key=f"{tbase}_new_flbl", placeholder="Örn: Nöbet Süresi veya Tetikleyici")
+		with fa2:
+			new_ftype = ui.selectbox("Alan Türü", TEMPLATE_FIELD_TYPES, key=f"{tbase}_new_ftype")
+		with fa3:
+			new_fopts = ui.text_input(
+				"Seçenekler (Virgülle)",
+				key=f"{tbase}_new_fopts",
+				placeholder="Sadece 'Seçenek Listesi' için: Hafif, Orta, Şiddetli",
+				disabled=(new_ftype != "Seçenek Listesi"),
+			)
+		with fa4:
+			if ui.button("➕ Alan Ekle", key=f"{tbase}_add_fld_btn", use_container_width=True):
+				clean_lbl = re.sub(r"\s+", " ", str(new_flbl or "").strip())
+				if not clean_lbl:
+					ui.warning("Lütfen eklenecek alanın başlığını yazın.")
+				else:
+					cur_flds = list(ui.session_state.get(k_bf) or [])
+					opts_parsed = (
+						[o.strip() for o in re.split(r"[,;\n]+", str(new_fopts or "")) if o.strip()]
+						if new_ftype == "Seçenek Listesi"
+						else []
+					)
+					cur_flds.append({
+						"label": clean_lbl,
+						"type": new_ftype,
+						"options": opts_parsed,
+					})
+					ui.session_state[k_bf] = normalize_template_schema_fields(cur_flds)
+					ui.session_state[f"{tbase}_new_flbl"] = ""
+					ui.session_state[f"{tbase}_new_fopts"] = ""
+					ui.rerun(scope="fragment")
+
+		cur_schema_list: list[dict[str, Any]] = list(ui.session_state.get(k_bf) or [])
+		if cur_schema_list:
+			for f_idx, fld in enumerate(cur_schema_list):
+				fc1, fc2, fc3, fc4 = ui.columns([4.4, 0.45, 0.45, 0.5], vertical_alignment="center")
+				with fc1:
+					opts_info = (
+						f" — <span style='color:var(--text-muted);'>[{html_lib.escape(', '.join(fld.get('options') or []))}]</span>"
+						if fld.get("options")
+						else ""
+					)
+					ui.markdown(
+						f"<div style='background:var(--card-bg); border:1px solid var(--line); border-radius:8px; padding:5px 10px; font-size:13px;'>"
+						f"<b>{f_idx + 1}. {html_lib.escape(str(fld.get('label') or ''))}</b> · "
+						f"<span style='color:var(--teal);'>{html_lib.escape(str(fld.get('type') or 'Kısa Metin'))}</span>{opts_info}</div>",
+						unsafe_allow_html=True,
+					)
+				with fc2:
+					if ui.button("↑", key=f"{tbase}_fup_{f_idx}", disabled=(f_idx == 0), use_container_width=True):
+						cur_schema_list[f_idx - 1], cur_schema_list[f_idx] = cur_schema_list[f_idx], cur_schema_list[f_idx - 1]
+						ui.session_state[k_bf] = cur_schema_list
+						ui.rerun(scope="fragment")
+				with fc3:
+					if ui.button("↓", key=f"{tbase}_fdn_{f_idx}", disabled=(f_idx == len(cur_schema_list) - 1), use_container_width=True):
+						cur_schema_list[f_idx + 1], cur_schema_list[f_idx] = cur_schema_list[f_idx], cur_schema_list[f_idx + 1]
+						ui.session_state[k_bf] = cur_schema_list
+						ui.rerun(scope="fragment")
+				with fc4:
+					if ui.button("✕", key=f"{tbase}_frm_{f_idx}", use_container_width=True):
+						cur_schema_list.pop(f_idx)
+						ui.session_state[k_bf] = cur_schema_list
+						ui.rerun(scope="fragment")
+		else:
+			ui.caption("Henüz alan eklenmedi. Yukarıdan alan başlığı ve türünü seçip **➕ Alan Ekle** butonuna basın.")
+
+		sb1, sb2 = ui.columns([3.0, 1.1])
+		with sb1:
+			save_tpl_lbl = "💾 Şablon Değişikliklerini Güncelle" if bld_edit_id is not None else "💾 Yeni Özel Şablonu Kaydet"
+			save_tpl_clicked = ui.button(save_tpl_lbl, type="primary", use_container_width=True, key=f"{tbase}_save_tpl_btn")
+		with sb2:
+			if ui.button("🔄 Formu Temizle", use_container_width=True, key=f"{tbase}_reset_bld_btn"):
+				_reset_template_builder_state(tbase)
+				ui.session_state[focus_key] = "use"
+				ui.rerun(scope="fragment")
+
+		if save_tpl_clicked:
+			clean_bt = re.sub(r"\s+", " ", str(b_title or "").strip())
+			norm_flds = normalize_template_schema_fields(cur_schema_list)
+			if not clean_bt:
+				ui.error("Lütfen şablon adını girin.")
+			elif not norm_flds:
+				ui.error("Lütfen şablona en az bir alan ekleyin.")
+			else:
+				new_tid = save_care_plan_template(
+					connect_db_fn,
+					title=clean_bt,
+					template_type="Özel Form",
+					category_tag=str(b_cat or "Genel").strip() or "Genel",
+					description=str(b_desc or "").strip(),
+					schema_fields=norm_flds,
+					default_values={},
+					created_by=default_nurse,
+					template_id=bld_edit_id,
+				)
+				_reset_template_builder_state(tbase)
+				ui.session_state[f"{tbase}_sel_tid"] = int(new_tid)
+				ui.session_state[focus_key] = "use"
+				ui.success(f"'{clean_bt}' şablonu kaydedildi ve kullanıma hazır.")
+				ui.rerun(scope="fragment")
+
+	# --- 3. ÖĞRENCİYE UYGULANMIŞ ÖZEL ŞABLON KAYITLARI ---
+	if not show_active_plans:
+		return
+
 	records = get_student_custom_template_records(connect_db_fn, person_id)
-
-	ui.markdown("##### ⭐ Kayıtlı Bakım ve İzlem Şablonları")
-	if templates:
-		tpl_rows = [
-			{
-				"Şablon Adı": t["title"],
-				"Tür": t["template_type"],
-				"Kategori": t.get("category_tag") or "Genel",
-				"Alan Sayısı": len(t.get("schema_fields") or []),
-				"Açıklama": str(t.get("description") or "—"),
-			}
-			for t in templates
-		]
-		ui.dataframe(pd.DataFrame(tpl_rows), use_container_width=True, hide_index=True)
-	else:
-		ui.caption("Henüz kayıtlı kişisel bakım şablonu bulunmuyor.")
-
 	ui.markdown("##### 📑 Öğrenciye Uygulanmış Özel Şablon Kayıtları")
 	if not records:
 		ui.caption("Bu kişiye uygulanmış özel şablon kaydı bulunmuyor.")
@@ -2276,23 +2730,83 @@ def render_templates_preview_section(
 
 	for rec in records:
 		rid = int(rec["id"])
-		r_title = f"📋 {str(rec.get('created_at') or '')[:10]} · {rec['template_title']} ({rec.get('record_status') or 'Aktif - İzlemde'})"
+		r_stat = str(rec.get("record_status") or "Aktif - İzlemde")
+		r_title = f"📋 {str(rec.get('created_at') or '')[:10]} · {rec['template_title']} [{r_stat}]"
 		with ui.expander(r_title, expanded=False):
-			f_vals = dict(rec.get("field_values") or {})
-			snap = list(rec.get("schema_snapshot") or [])
-			for fld in snap:
-				fk = str(fld.get("key") or "")
-				fl = str(fld.get("label") or fk)
-				fv = f_vals.get(fk, "—")
-				if isinstance(fv, bool):
-					fv = "Evet" if fv else "Hayır"
-				ui.markdown(f"- **{fl}:** {fv if fv != '' else '—'}")
-			if rec.get("extra_notes"):
-				ui.caption(f"📝 **Ek Not:** {rec['extra_notes']}")
-			if ui.button("🗑️ Kaydı Sil", key=f"{prefix}_del_ctrec_{rid}", use_container_width=True):
-				delete_custom_template_record(connect_db_fn, rid, student_id=person_id)
-				if callable(on_after_mutation_fn):
-					on_after_mutation_fn(person_id)
-				ui.warning("Şablon kaydı silindi.")
-				ui.rerun(scope="fragment")
+			rh1, rh2, rh3 = ui.columns([3.4, 0.8, 0.8], vertical_alignment="center")
+			with rh1:
+				safe_rstat = html_lib.escape(r_stat)
+				safe_rrev = html_lib.escape(str(rec.get("reviewed_by") or "Belirtilmedi"))
+				safe_rdt = html_lib.escape(str(rec.get("updated_at") or rec.get("created_at") or ""))
+				r_vid = f" · Başvuru #{rec['visit_id']}" if rec.get("visit_id") else ""
+				ui.markdown(
+					f"<div style='display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:12.5px;'>"
+					f"<span style='background:var(--mint); color:var(--teal); border:1px solid var(--teal); padding:2px 9px; border-radius:999px; font-weight:600;'>● {safe_rstat}</span>"
+					f"<span style='color:var(--text-muted);'>Tarih: {safe_rdt} · Sorumlu: <b>{safe_rrev}</b>{html_lib.escape(r_vid)}</span>"
+					f"</div>",
+					unsafe_allow_html=True,
+				)
+			with rh2:
+				if ui.button("✏️ Düzenle", key=f"{prefix}_edit_ctrec_{rid}", use_container_width=True):
+					snap_e = list(rec.get("schema_snapshot") or [])
+					fvals_e = dict(rec.get("field_values") or {})
+					ui.session_state[f"{tbase}_rec_edit_id"] = rid
+					ui.session_state[f"{tbase}_rec_edit_tpl_id"] = rec.get("template_id")
+					ui.session_state[f"{tbase}_rec_edit_schema"] = snap_e
+					ui.session_state[f"{tbase}_rec_edit_title"] = str(rec.get("template_title") or "Özel Form")
+					if rec.get("template_id") and int(rec["template_id"]) in tpl_by_id:
+						ui.session_state[f"{tbase}_sel_tid"] = int(rec["template_id"])
+					for fld in snap_e:
+						fk = str(fld.get("key") or "")
+						ui.session_state[f"{tbase}_fv_edit_{rid}_{fk}"] = fvals_e.get(fk, False if fld.get("type") == "Onay Kutusu" else "")
+					ui.session_state[f"{tbase}_rec_extra"] = str(rec.get("extra_notes") or "")
+					ui.session_state[f"{tbase}_rec_rev"] = str(rec.get("reviewed_by") or default_nurse)
+					ui.session_state[f"{tbase}_rec_stat"] = r_stat
+					ui.session_state[focus_key] = "use"
+					ui.rerun(scope="fragment")
+			with rh3:
+				if ui.button("🗑️ Sil", key=f"{prefix}_del_ctrec_{rid}", use_container_width=True):
+					delete_custom_template_record(connect_db_fn, rid, student_id=person_id)
+					if callable(on_after_mutation_fn):
+						on_after_mutation_fn(person_id)
+					ui.warning("Şablon kaydı silindi.")
+					ui.rerun(scope="fragment")
+
+			with ui.container(border=True):
+				f_vals = dict(rec.get("field_values") or {})
+				snap = list(rec.get("schema_snapshot") or [])
+				lines_md: list[str] = []
+				for fld in snap:
+					fk = str(fld.get("key") or "")
+					fl = str(fld.get("label") or fk)
+					fv = f_vals.get(fk, "—")
+					if isinstance(fv, bool):
+						fv = "Evet" if fv else "Hayır"
+					val_txt = str(fv) if fv not in ("", None) else "—"
+					if callable(mask_medical_fn):
+						val_txt = mask_medical_fn(val_txt)
+					lines_md.append(f"- **{fl}:** {val_txt}")
+				if lines_md:
+					ui.markdown("\n".join(lines_md))
+				if rec.get("extra_notes"):
+					ex_txt = str(rec["extra_notes"])
+					if callable(mask_medical_fn):
+						ex_txt = mask_medical_fn(ex_txt)
+					ui.caption(f"📝 **Ek Klinik Not:** {ex_txt}")
+
+
+def render_templates_preview_section(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	person_id: int,
+	*,
+	prefix: str = "cp",
+	on_after_mutation_fn: Callable[[int], None] | None = None,
+) -> None:
+	"""Geriye dönük uyumluluk sarmalayıcısı: tam Kişisel Şablon Yöneticisi'ni çalıştırır."""
+	render_personal_templates_manager(
+		connect_db_fn,
+		person_id,
+		prefix=prefix,
+		on_after_mutation_fn=on_after_mutation_fn,
+	)
 
