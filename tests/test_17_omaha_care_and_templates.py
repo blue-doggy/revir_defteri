@@ -1,9 +1,12 @@
 """Unit tests for Faz 1: Omaha System reference dataset, 5 SQLite tables, CRUD engine, smart suggestions, and academic year isolation."""
 from __future__ import annotations
 
+import json
 import sqlite3
 import unittest
+from unittest import mock
 
+import gemini_assistant as gai
 import omaha_care as ocare
 import persantil
 import revir_ui
@@ -595,6 +598,225 @@ class TestOmahaCarePhase3TemplatesUI(unittest.TestCase):
             self.assertEqual(revir_ui.session_state.get(f"main_hp_care_mode_{sid}"), "🌐 Omaha Sistemi")
             self.assertEqual(revir_ui.session_state.get(f"{obase}_prob"), "25")
             self.assertEqual(revir_ui.session_state.get(f"{obase}_status"), "Potansiyel")
+
+
+class TestOmahaCarePhase4GeminiAI(unittest.TestCase):
+    def test_01_offline_graceful_fallback_and_mandatory_ai_ocr_notice(self) -> None:
+        with isolated_real_db() as (_tmp, _db_p, connect_fn):
+            with connect_fn() as conn:
+                cid = int(conn.execute("INSERT INTO classes(name) VALUES ('5-B')").lastrowid)
+                sid = int(
+                    conn.execute(
+                        """INSERT INTO students(class_id, person_type, student_no, full_name, sex, birth_date)
+                           VALUES (?, 'Öğrenci', '502', 'Selin Acar', 'K', '2015-03-22')""",
+                        (cid,),
+                    ).lastrowid
+                )
+            persantil.clear_all_data_caches()
+            revir_ui.reset_session()
+
+            with mock.patch.object(persantil, "_get_active_gemini_config", return_value=(False, "", "gemini-3-flash-preview")):
+                obase = f"main_hp_omh_{sid}"
+                revir_ui.session_state[f"main_hp_care_mode_{sid}"] = "🌐 Omaha Sistemi"
+                out_off = revir_ui.run_action_headless(
+                    lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                    {"action": "click", "key": f"{obase}_ai_fill_btn"},
+                )
+                self.assertNotIn("Çalışma Zamanı Hatası", out_off["main_html"])
+                self.assertIn("Gemini AI çevrimdışı veya API anahtarı tanımlı değil", out_off["main_html"])
+                self.assertIn("Yapay Zeka Karar Destek Sınırı", out_off["main_html"])
+
+                tbase = f"main_hp_tplm_{sid}"
+                revir_ui.session_state[f"main_hp_care_mode_{sid}"] = "⭐ Şablonlarım"
+                out_toff = revir_ui.run_action_headless(
+                    lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                    {"action": "click", "key": f"{tbase}_ai_fill_btn"},
+                )
+                self.assertNotIn("Çalışma Zamanı Hatası", out_toff["main_html"])
+                self.assertIn("Gemini AI çevrimdışı veya API anahtarı tanımlı değil", out_toff["main_html"])
+                self.assertIn("Yapay Zeka Karar Destek Sınırı", out_toff["main_html"])
+
+    def test_02_kvkk_anonymization_omaha_autofill_extra_interventions_and_notes(self) -> None:
+        with isolated_real_db() as (_tmp, _db_p, connect_fn):
+            with connect_fn() as conn:
+                cid = int(conn.execute("INSERT INTO classes(name) VALUES ('6-A')").lastrowid)
+                sid = int(
+                    conn.execute(
+                        """INSERT INTO students(class_id, person_type, student_no, full_name, sex, birth_date, guardian_name, guardian_phone)
+                           VALUES (?, 'Öğrenci', '615', 'Zeynep Kaya', 'K', '2014-08-19', 'Fatma Kaya', '0532 444 55 66')""",
+                        (cid,),
+                    ).lastrowid
+                )
+            persantil.clear_all_data_caches()
+            revir_ui.reset_session()
+
+            captured_prompts: list[str] = []
+
+            def _fake_gemini(prompt: str, **kwargs):
+                captured_prompts.append(prompt)
+                if "EK GİRİŞİM öner" in prompt:
+                    return True, json.dumps({
+                        "rationale": "Egzersiz kaynaklı bronkospazm önlemi",
+                        "interventions": [
+                            {
+                                "category": "İzlem / Sürveyans",
+                                "target_code": "61",
+                                "target_name": "Belirti ve Bulgular (Vital Bulgu / Semptom Takibi)",
+                                "custom_detail": "SpO2 ve solunum hızı takibi",
+                            }
+                        ],
+                    }, ensure_ascii=False), "gemini-3-flash-preview"
+                if "guardian_note" in prompt:
+                    return True, json.dumps({
+                        "guardian_note": "Sayın Velimiz, [ÖĞRENCİ_ADI] için revirde solunum izlemi planlanmıştır.",
+                        "teacher_note": "Değerli Öğretmenimiz, [ÖĞRENCİ_ADI] koşu sonrası öksürürse revire yönlendiriniz.",
+                    }, ensure_ascii=False), "gemini-3-flash-preview"
+                # Default: Omaha free-text auto-fill response
+                return True, json.dumps({
+                    "problem_code": "26",
+                    "scope_modifier": "Birey",
+                    "status_modifier": "Mevcut",
+                    "signs_selected": [
+                        "Hırıltılı solunum (wheezing) veya astım atağı bulguları",
+                        "Merdiven çıkarken vakaya özgü kuru öksürük",
+                    ],
+                    "signs_custom": ["Soğuk teneffüs havasında göğüste sıkışma"],
+                    "interventions": [
+                        {
+                            "category": "Tedavi ve İşlemler",
+                            "target_code": "07",
+                            "target_name": "Solunum Bakımı (İnhaler / Nebül / Egzersiz)",
+                            "custom_detail": "Spacer ile 2 puf inhaler kontrolü",
+                        },
+                        {
+                            "category": "Vaka Yönetimi",
+                            "target_code": "99",
+                            "target_name": "Sınıf penceresi polen filtresi kontrolü",
+                            "custom_detail": "",
+                        },
+                    ],
+                    "bdd_k": 2,
+                    "bdd_b": 3,
+                    "bdd_s": 2,
+                    "clinical_summary": "Egzersizle tetiklenen solunum sıkıntısı izlemi",
+                }, ensure_ascii=False), "gemini-3-flash-preview"
+
+            obase = f"main_hp_omh_{sid}"
+            revir_ui.session_state[f"main_hp_care_mode_{sid}"] = "🌐 Omaha Sistemi"
+            revir_ui.session_state[f"{obase}_ai_freetext"] = (
+                "Zeynep Kaya (TC: 12345678901, Veli Fatma Kaya 0532 444 55 66) beden eğitimi dersinde hırıltı yaşadı."
+            )
+
+            with (
+                mock.patch.object(persantil, "_get_active_gemini_config", return_value=(True, "FAKE_KEY", "gemini-3-flash-preview")),
+                mock.patch.object(gai, "call_gemini", side_effect=_fake_gemini),
+            ):
+                # 1) ✨ Yazıdan AI ile Doldur -> KVKK check + unmatched routing + zero auto-save
+                out_fill = revir_ui.run_action_headless(
+                    lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                    {"action": "click", "key": f"{obase}_ai_fill_btn"},
+                )
+                self.assertNotIn("Çalışma Zamanı Hatası", out_fill["main_html"])
+                self.assertEqual(len(captured_prompts), 1)
+                sent_prompt = captured_prompts[0]
+                for pii in ("Zeynep", "Kaya", "Fatma", "12345678901", "0532 444 55 66"):
+                    self.assertNotIn(pii, sent_prompt)
+
+                # Must NOT auto-save to DB before nurse confirmation
+                self.assertEqual(len(ocare.get_student_omaha_plans(connect_fn, sid)), 0)
+                self.assertEqual(revir_ui.session_state.get(f"{obase}_prob"), "26")
+                self.assertIn(
+                    "Hırıltılı solunum (wheezing) veya astım atağı bulguları",
+                    revir_ui.session_state.get(f"{obase}_signs_sel") or [],
+                )
+                # Unmatched sign routed to custom_signs_list!
+                cus_signs = revir_ui.session_state.get(f"{obase}_custom_signs_list") or []
+                self.assertIn("Merdiven çıkarken vakaya özgü kuru öksürük", cus_signs)
+                self.assertIn("Soğuk teneffüs havasında göğüste sıkışma", cus_signs)
+                # Unmatched intervention target 99 routed to 76 (is_custom=True)!
+                ints_buf = revir_ui.session_state.get(f"{obase}_interventions_buf") or []
+                self.assertEqual(len(ints_buf), 2)
+                self.assertEqual(ints_buf[1]["target_code"], "76")
+                self.assertTrue(ints_buf[1]["is_custom"])
+
+                # 2) 💡 Ek Girişim Öner + ➕ Tüm Önerileri Girişimlere Aktar
+                out_ex = revir_ui.run_action_headless(
+                    lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                    {"action": "click", "key": f"{obase}_ai_sug_int_btn"},
+                )
+                self.assertNotIn("Çalışma Zamanı Hatası", out_ex["main_html"])
+                self.assertIn("SpO2 ve solunum hızı takibi", out_ex["main_html"])
+                revir_ui.run_action_headless(
+                    lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                    {"action": "click", "key": f"{obase}_ai_add_all_ex"},
+                )
+                self.assertEqual(len(revir_ui.session_state.get(f"{obase}_interventions_buf") or []), 3)
+
+                # 3) 👨‍👩‍👧 Veli / Öğretmen Bilgilendirme Notu Üret
+                out_nt = revir_ui.run_action_headless(
+                    lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                    {"action": "click", "key": f"{obase}_ai_notes_btn"},
+                )
+                self.assertNotIn("Çalışma Zamanı Hatası", out_nt["main_html"])
+                self.assertIn("Zeynep Kaya için revirde solunum izlemi", revir_ui.session_state.get(f"{obase}_ai_g_txa") or "")
+                self.assertIn("koşu sonrası öksürürse", revir_ui.session_state.get(f"{obase}_ai_t_txa") or "")
+                self.assertIn("Yapay Zeka Karar Destek Sınırı", out_nt["main_html"])
+
+    def test_03_custom_template_ai_autofill_maps_dynamic_schema_without_autosave(self) -> None:
+        with isolated_real_db() as (_tmp, _db_p, connect_fn):
+            with connect_fn() as conn:
+                cid = int(conn.execute("INSERT INTO classes(name) VALUES ('4-C')").lastrowid)
+                sid = int(
+                    conn.execute(
+                        """INSERT INTO students(class_id, person_type, student_no, full_name, sex, birth_date)
+                           VALUES (?, 'Öğrenci', '409', 'Kerem Yıldırım', 'E', '2016-11-03')""",
+                        (cid,),
+                    ).lastrowid
+                )
+            persantil.clear_all_data_caches()
+            revir_ui.reset_session()
+
+            templates = ocare.get_care_plan_templates_db(connect_fn)
+            astim_tpl = next(t for t in templates if "Astım" in t["title"])
+            astim_tid = int(astim_tpl["id"])
+
+            tbase = f"main_hp_tplm_{sid}"
+            revir_ui.session_state[f"main_hp_care_mode_{sid}"] = "⭐ Şablonlarım"
+            revir_ui.session_state[f"{tbase}_sel_tid"] = astim_tid
+            revir_ui.session_state[f"{tbase}_ai_freetext"] = (
+                "Kerem Yıldırım polen ve soğuk havada tıkanıyor, inhaleri revir kilitli dolabında, spacer doğrulandı."
+            )
+
+            fake_tpl_json = json.dumps({
+                "field_values": {
+                    "tetikleyiciler": "Polen ve soğuk hava",
+                    "inhaler_yeri": "Revir Kilitli Dolabında",
+                    "spacer_uyumu": True,
+                    "acil_eylem": "2 puf salbutamol sonrası veli bilgilendirilir",
+                },
+                "extra_notes": "Beden eğitimi öncesi ısınma önerildi.",
+            }, ensure_ascii=False)
+
+            with (
+                mock.patch.object(persantil, "_get_active_gemini_config", return_value=(True, "FAKE_KEY", "gemini-3-flash-preview")),
+                mock.patch.object(gai, "call_gemini", return_value=(True, fake_tpl_json, "gemini-3-flash-preview")) as mocked_call,
+            ):
+                out_tf = revir_ui.run_action_headless(
+                    lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp"),
+                    {"action": "click", "key": f"{tbase}_ai_fill_btn"},
+                )
+                self.assertNotIn("Çalışma Zamanı Hatası", out_tf["main_html"])
+                sent_tpl_prompt = mocked_call.call_args[0][0]
+                self.assertNotIn("Kerem", sent_tpl_prompt)
+                self.assertNotIn("Yıldırım", sent_tpl_prompt)
+
+                # Pre-filled in session_state, NOT auto-saved in DB
+                self.assertEqual(len(ocare.get_student_custom_template_records(connect_fn, sid)), 0)
+                self.assertEqual(revir_ui.session_state.get(f"{tbase}_fv_{astim_tid}_tetikleyiciler"), "Polen ve soğuk hava")
+                self.assertEqual(revir_ui.session_state.get(f"{tbase}_fv_{astim_tid}_inhaler_yeri"), "Revir Kilitli Dolabında")
+                self.assertTrue(revir_ui.session_state.get(f"{tbase}_fv_{astim_tid}_spacer_uyumu"))
+                self.assertIn("ısınma", revir_ui.session_state.get(f"{tbase}_rec_extra") or "")
+                self.assertIn("Yapay Zeka Karar Destek Sınırı", out_tf["main_html"])
 
 
 if __name__ == "__main__":

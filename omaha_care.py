@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 import pandas as pd
+import gemini_assistant as gai
 import revir_ui as ui
 
 
@@ -1567,6 +1568,489 @@ def suggest_omaha_problems_from_profile(
 
 
 # ==============================================================================
+# 5B. KVKK KORUMALI GEMINI AI YARDIMCILARI (SERBEST METİNDEN DOLDURMA & NOTLAR)
+# ==============================================================================
+
+_OFFLINE_AI_WARNING_MSG = (
+	"ℹ️ Gemini AI çevrimdışı veya API anahtarı tanımlı değil. Çevrimdışı modda tüm Omaha ve Şablon "
+	"özelliklerini eksiksiz kullanabilir; yapay zekâ desteği için **Ayarlar > Yapay Zekâ & KVKK** "
+	"bölümünden API anahtarı ekleyebilirsiniz."
+)
+
+
+def _match_omaha_category(raw_cat: Any) -> str:
+	cf = _tr_fold(raw_cat)
+	if "tedavi" in cf or "islem" in cf:
+		return OMAHA_INTERVENTION_CATEGORIES[1]
+	if "vaka" in cf or "koordinasyon" in cf or "sevk" in cf:
+		return OMAHA_INTERVENTION_CATEGORIES[2]
+	if "izlem" in cf or "surveyans" in cf or "takip" in cf:
+		return OMAHA_INTERVENTION_CATEGORIES[3]
+	return OMAHA_INTERVENTION_CATEGORIES[0]
+
+
+def _normalize_ai_intervention_item(raw_item: Any) -> dict[str, Any] | None:
+	if not isinstance(raw_item, dict):
+		return None
+	cat = _match_omaha_category(raw_item.get("category"))
+	raw_code = re.sub(r"\D+", "", str(raw_item.get("target_code") or ""))
+	t_code = raw_code.zfill(2) if raw_code else ""
+	raw_tname = re.sub(r"\s+", " ", str(raw_item.get("target_name") or "").strip())
+	raw_det = re.sub(r"\s+", " ", str(raw_item.get("custom_detail") or raw_item.get("detail") or "").strip())
+
+	# 01..75 standart hedef eşleştirme; eşleşmezse 76 (Diğer / Harici) olarak yönlendir
+	if t_code in OMAHA_TARGETS_BY_CODE and t_code != "76":
+		t_obj = OMAHA_TARGETS_BY_CODE[t_code]
+		return {
+			"category": cat,
+			"target_code": t_obj["code"],
+			"target_name": t_obj["name"],
+			"custom_detail": raw_det,
+			"is_custom": False,
+		}
+
+	if raw_tname:
+		fold_tname = _tr_fold(raw_tname)
+		for cand_t in OMAHA_TARGETS:
+			if cand_t["code"] == "76":
+				continue
+			cand_f = _tr_fold(cand_t["name"])
+			if fold_tname == cand_f or (len(fold_tname) >= 5 and (fold_tname in cand_f or cand_f in fold_tname)):
+				return {
+					"category": cat,
+					"target_code": cand_t["code"],
+					"target_name": cand_t["name"],
+					"custom_detail": raw_det,
+					"is_custom": False,
+				}
+
+	custom_label = raw_det or raw_tname
+	if not custom_label:
+		return None
+	if raw_tname and raw_det and _tr_fold(raw_tname) != _tr_fold(raw_det) and _tr_fold(raw_tname) not in ("diger", "other"):
+		custom_label = f"{raw_tname}: {raw_det}"
+	return {
+		"category": cat,
+		"target_code": "76",
+		"target_name": custom_label,
+		"custom_detail": "",
+		"is_custom": True,
+	}
+
+
+def _normalize_ai_omaha_draft(parsed: dict[str, Any]) -> dict[str, Any]:
+	"""Gemini'den dönen Omaha JSON taslağını doğrular; eşleşmeyen belirti ve girişimleri harici alanlara yönlendirir."""
+	raw_pcode = re.sub(r"\D+", "", str(parsed.get("problem_code") or ""))
+	p_code = raw_pcode.zfill(2) if raw_pcode else ""
+	if p_code not in OMAHA_PROBLEMS_BY_CODE:
+		raw_pname = _tr_fold(parsed.get("problem_name"))
+		p_code = "22"
+		if raw_pname:
+			for cp in OMAHA_PROBLEMS:
+				if raw_pname == _tr_fold(cp["name"]) or raw_pname in _tr_fold(cp["name"]):
+					p_code = cp["code"]
+					break
+
+	prob = OMAHA_PROBLEMS_BY_CODE[p_code]
+	raw_scope = str(parsed.get("scope_modifier") or "Birey").strip()
+	scope_mod = raw_scope if raw_scope in OMAHA_MODIFIERS_SCOPE else "Birey"
+
+	raw_stat = _tr_fold(parsed.get("status_modifier"))
+	if "potansiyel" in raw_stat or "risk" in raw_stat:
+		status_mod = "Potansiyel"
+	elif "gelistirme" in raw_stat:
+		status_mod = "Sağlığı Geliştirme"
+	else:
+		status_mod = "Mevcut"
+
+	# Belirtileri standart listeyle eşleştir; eşleşmeyenleri signs_custom içine yönlendir
+	std_map = {_tr_fold(s): s for s in prob["signs_symptoms"]}
+	candidate_signs: list[str] = []
+	for key_s in ("signs_selected", "signs", "symptoms"):
+		val_s = parsed.get(key_s)
+		if isinstance(val_s, list):
+			candidate_signs.extend(str(x).strip() for x in val_s if str(x).strip())
+		elif isinstance(val_s, str) and val_s.strip():
+			candidate_signs.extend(x.strip() for x in re.split(r"[\n;]+", val_s) if x.strip())
+
+	explicit_custom: list[str] = []
+	val_cs = parsed.get("signs_custom")
+	if isinstance(val_cs, list):
+		explicit_custom.extend(str(x).strip() for x in val_cs if str(x).strip())
+	elif isinstance(val_cs, str) and val_cs.strip():
+		explicit_custom.extend(x.strip() for x in re.split(r"[\n;]+", val_cs) if x.strip())
+
+	matched_std: list[str] = []
+	routed_custom: list[str] = []
+	for item_s in candidate_signs:
+		clean_s = re.sub(r"^[•\-\*\s]+", "", item_s).strip()
+		if not clean_s:
+			continue
+		fs = _tr_fold(clean_s)
+		if fs in std_map:
+			off_s = std_map[fs]
+			if off_s not in matched_std:
+				matched_std.append(off_s)
+			continue
+		found_sub = None
+		for off_f, off_orig in std_map.items():
+			if len(fs) >= 6 and (fs in off_f or off_f in fs):
+				found_sub = off_orig
+				break
+		if found_sub:
+			if found_sub not in matched_std:
+				matched_std.append(found_sub)
+		else:
+			routed_custom.append(clean_s)
+
+	for ecs in explicit_custom:
+		clean_ecs = re.sub(r"^[•\-\*\s]+", "", ecs).strip()
+		if clean_ecs:
+			routed_custom.append(clean_ecs)
+
+	norm_ints: list[dict[str, Any]] = []
+	raw_ints = parsed.get("interventions")
+	if isinstance(raw_ints, list):
+		for ri in raw_ints:
+			ni = _normalize_ai_intervention_item(ri)
+			if ni is not None:
+				norm_ints.append(ni)
+
+	bdd_obj = parsed.get("initial_bdd") if isinstance(parsed.get("initial_bdd"), dict) else {}
+	bdd_k = clamp_bdd_score(parsed.get("bdd_k", bdd_obj.get("knowledge_score", 3)))
+	bdd_b = clamp_bdd_score(parsed.get("bdd_b", bdd_obj.get("behavior_score", 3)))
+	bdd_s = clamp_bdd_score(parsed.get("bdd_s", bdd_obj.get("status_score", 3)))
+
+	return {
+		"problem_code": p_code,
+		"scope_modifier": scope_mod,
+		"status_modifier": status_mod,
+		"signs_selected": _clean_str_list(matched_std),
+		"signs_custom": _clean_str_list(routed_custom),
+		"interventions": norm_ints,
+		"clinical_summary": re.sub(r"\s+", " ", str(parsed.get("clinical_summary") or "").strip()),
+		"plan_status": "Aktif - İzlemde",
+		"bdd_k": bdd_k,
+		"bdd_b": bdd_b,
+		"bdd_s": bdd_s,
+	}
+
+
+def parse_omaha_plan_from_free_text_ai(
+	*,
+	api_key: str,
+	model: str = "gemini-3-flash-preview",
+	free_text: str = "",
+	anon_context: str = "",
+	sensitive_names: list[str] | None = None,
+) -> tuple[bool, dict[str, Any], str]:
+	"""
+	Serbest metin klinik notunu KVKK anonimleştirmesiyle analiz ederek Omaha Sistemi taslak sözlüğüne
+	dönüştürür. Doğrudan veritabanına yazmaz; hemşire onayı için form durumunu doldurmak üzere kullanılır.
+	"""
+	clean_key = (api_key or "").strip()
+	if not clean_key:
+		return False, {"error": _OFFLINE_AI_WARNING_MSG}, ""
+
+	safe_note = gai.anonymize_free_text(str(free_text or "").strip(), sensitive_names)
+	safe_ctx = gai.anonymize_free_text(str(anon_context or "").strip(), sensitive_names)
+	if not safe_note and not safe_ctx:
+		return False, {"error": "Analiz için lütfen kısa bir klinik gözlem yazın."}, ""
+
+	prob_catalog = " | ".join(f"{p['code']}:{p['name']}" for p in OMAHA_PROBLEMS)
+	target_catalog = " | ".join(f"{t['code']}:{t['name']}" for t in OMAHA_TARGETS)
+	school_signs_ref = "\n".join(
+		f"[{p['code']}] {p['name']} standart belirtileri: " + "; ".join(p["signs_symptoms"])
+		for p in OMAHA_PROBLEMS
+		if p.get("is_school_priority")
+	)
+
+	prompt = f"""Bir okul sağlığı hemşiresi karar destek asistanı olarak aşağıdaki anonim öğrenci bilgisi ve serbest klinik gözlem notunu Türkçe Omaha Sistemi (Problem Sınıflama + Girişim Şeması + BDD 1-5 Likert) yapısına dönüştür.
+
+[ANONİM ÖĞRENCİ PROFİLİ]: {safe_ctx or 'Ek profil bilgisi yok'}
+[SERBEST KLİNİK NOT / GÖZLEM]: {safe_note or 'Profil verilerine dayalı okul içi bakım planı oluştur'}
+
+[42 OMAHA PROBLEM KODU]: {prob_catalog}
+[OKUL ÖNCELİKLİ STANDART BELİRTİLER]:
+{school_signs_ref}
+[4 GİRİŞİM KATEGORİSİ]: {', '.join(OMAHA_INTERVENTION_CATEGORIES)}
+[76 GİRİŞİM HEDEF KODU]: {target_catalog}
+
+Kurallar:
+1. En uygun tek Omaha problem_code ("01".."42") değerini seç.
+2. Belirtiler standart listedeki ifadeyle eşleşiyorsa "signs_selected" içine birebir yaz; standart listede olmayan ama metinde geçen özel bulguları "signs_custom" içine yaz.
+3. Okul revirinde uygulanabilir 2 ila 4 girişim üret; standart hedefe uymayan özel girişimlerde target_code="76" kullan.
+4. Başlangıç BDD (1=en düşük/şiddetli, 5=tam bilgi/uyum/bulgu yok) puanlarını 1-5 arası tam sayı ver.
+
+Yanıtı YALNIZCA aşağıdaki JSON şemasıyla Türkçe döndür:
+{{
+  "problem_code": "26",
+  "scope_modifier": "Birey",
+  "status_modifier": "Mevcut",
+  "signs_selected": ["Standart listeden eşleşen belirti"],
+  "signs_custom": ["Varsa standart listede olmayan vakaya özgü harici belirti"],
+  "interventions": [
+    {{
+      "category": "Sağlık Eğitimi, Rehberlik ve Danışmanlık",
+      "target_code": "07",
+      "target_name": "Solunum Bakımı (İnhaler / Nebül / Egzersiz)",
+      "custom_detail": "Okul içi somut uygulama detayı"
+    }}
+  ],
+  "bdd_k": 3,
+  "bdd_b": 3,
+  "bdd_s": 3,
+  "clinical_summary": "1-2 cümlelik kısa klinik izlem özeti"
+}}"""
+
+	ok, raw, used_model = gai.call_gemini(prompt, api_key=clean_key, model=model, expect_json=True)
+	if not ok:
+		return False, {"error": raw}, used_model
+	parsed = gai._parse_json_response(raw)
+	if not parsed:
+		return False, {"error": "Yapay zekâ çıktısı Omaha JSON şemasına dönüştürülemedi."}, used_model
+	return True, _normalize_ai_omaha_draft(parsed), used_model
+
+
+def suggest_extra_omaha_interventions_ai(
+	*,
+	api_key: str,
+	model: str = "gemini-3-flash-preview",
+	problem_code: str,
+	scope_modifier: str = "Birey",
+	status_modifier: str = "Mevcut",
+	signs: list[str] | None = None,
+	existing_interventions: list[dict[str, Any]] | None = None,
+	anon_context: str = "",
+	sensitive_names: list[str] | None = None,
+) -> tuple[bool, list[dict[str, Any]], str, str]:
+	"""Seçili Omaha problemi ve belirtiler için okul revirine uygun 3 ek girişim önerir."""
+	clean_key = (api_key or "").strip()
+	if not clean_key:
+		return False, [], _OFFLINE_AI_WARNING_MSG, ""
+
+	prob = OMAHA_PROBLEMS_BY_CODE.get(str(problem_code or "22").zfill(2), OMAHA_PROBLEMS[0])
+	safe_ctx = gai.anonymize_free_text(str(anon_context or ""), sensitive_names)
+	safe_signs = gai.anonymize_free_text("; ".join(signs or []), sensitive_names)
+	existing_txt = gai.anonymize_free_text(
+		"; ".join(
+			f"{it.get('category')}: [{it.get('target_code')}] {it.get('target_name')} ({it.get('custom_detail') or ''})"
+			for it in (existing_interventions or [])
+		),
+		sensitive_names,
+	)
+	target_catalog = " | ".join(f"{t['code']}:{t['name']}" for t in OMAHA_TARGETS)
+
+	prompt = f"""Okul sağlığı hemşiresi için seçili Omaha bakım planına mevcut girişimleri tekrar etmeyen 3 somut EK GİRİŞİM öner.
+
+[OMAHA PROBLEMİ]: [{prob['code']}] {prob['name']} ({prob['domain_name']}) — {scope_modifier} / {status_modifier}
+[SEÇİLİ BELİRTİLER]: {safe_signs or 'Belirtilmedi'}
+[MEVCUT GİRİŞİMLER]: {existing_txt or 'Henüz eklenmedi'}
+[ANONİM ÖĞRENCİ PROFİLİ]: {safe_ctx or 'Ek profil yok'}
+[4 GİRİŞİM KATEGORİSİ]: {', '.join(OMAHA_INTERVENTION_CATEGORIES)}
+[76 HEDEF KODU]: {target_catalog}
+
+Yanıtı YALNIZCA aşağıdaki JSON şemasıyla Türkçe döndür:
+{{
+  "rationale": "Önerilerin kısa klinik gerekçesi (1 cümle)",
+  "interventions": [
+    {{
+      "category": "İzlem / Sürveyans",
+      "target_code": "61",
+      "target_name": "Belirti ve Bulgular (Vital Bulgu / Semptom Takibi)",
+      "custom_detail": "Okulda uygulanacak net adım"
+    }}
+  ]
+}}"""
+
+	ok, raw, used_model = gai.call_gemini(prompt, api_key=clean_key, model=model, expect_json=True)
+	if not ok:
+		return False, [], raw, used_model
+	parsed = gai._parse_json_response(raw, list_key="interventions")
+	raw_list = parsed.get("interventions") if isinstance(parsed, dict) else None
+	norm_list: list[dict[str, Any]] = []
+	for item in (raw_list or []):
+		ni = _normalize_ai_intervention_item(item)
+		if ni is not None:
+			norm_list.append(ni)
+	if not norm_list:
+		return False, [], "Ek girişim önerisi ayrıştırılamadı.", used_model
+	rationale = str(parsed.get("rationale") or "Seçili Omaha problemine yönelik tamamlayıcı girişim önerileri.")
+	return True, norm_list, rationale, used_model
+
+
+def fill_custom_template_from_text_ai(
+	*,
+	api_key: str,
+	model: str = "gemini-3-flash-preview",
+	template_title: str,
+	schema_fields: list[dict[str, Any]],
+	free_text: str,
+	anon_context: str = "",
+	sensitive_names: list[str] | None = None,
+) -> tuple[bool, dict[str, Any], str]:
+	"""
+	Serbest metni KVKK korumalı olarak analiz edip kullanıcının özel şablon alanlarına
+	(Kısa Metin, Uzun Metin, Seçenek Listesi, Onay Kutusu + Ek Not) eşleştirir.
+	"""
+	clean_key = (api_key or "").strip()
+	if not clean_key:
+		return False, {"error": _OFFLINE_AI_WARNING_MSG}, ""
+	if not schema_fields:
+		return False, {"error": "Şablonda doldurulacak tanımlı alan bulunamadı."}, ""
+
+	safe_note = gai.anonymize_free_text(str(free_text or "").strip(), sensitive_names)
+	safe_ctx = gai.anonymize_free_text(str(anon_context or "").strip(), sensitive_names)
+	if not safe_note and not safe_ctx:
+		return False, {"error": "Şablonu doldurmak için lütfen kısa bir gözlem metni girin."}, ""
+
+	fields_spec = json.dumps(
+		[
+			{
+				"key": f.get("key"),
+				"label": f.get("label"),
+				"type": f.get("type"),
+				"options": f.get("options") or [],
+			}
+			for f in schema_fields
+		],
+		ensure_ascii=False,
+	)
+
+	prompt = f"""Okul reviri özel izlem şablonunu aşağıdaki anonim öğrenci profili ve serbest klinik nota göre Türkçe doldur.
+
+[ŞABLON ADI]: {template_title}
+[ŞABLON ALAN ŞEMASI]: {fields_spec}
+[ANONİM PROFİL]: {safe_ctx or 'Ek profil yok'}
+[SERBEST NOT]: {safe_note}
+
+Kurallar:
+- "Onay Kutusu" türündeki alanlar için yalnızca true veya false döndür.
+- "Seçenek Listesi" türündeki alanlar için mümkünse options listesindeki seçeneklerden birebir birini seç.
+- Alanlara sığmayan önemli detayları "extra_notes" içine özetle.
+
+Yanıtı YALNIZCA aşağıdaki JSON şemasıyla döndür:
+{{
+  "field_values": {{
+    "alan_key": "değer"
+  }},
+  "extra_notes": "Varsa öğrenciye özgü ek klinik izlem notu"
+}}"""
+
+	ok, raw, used_model = gai.call_gemini(prompt, api_key=clean_key, model=model, expect_json=True)
+	if not ok:
+		return False, {"error": raw}, used_model
+	parsed = gai._parse_json_response(raw)
+	if not parsed:
+		return False, {"error": "Şablon alanları JSON olarak ayrıştırılamadı."}, used_model
+
+	raw_fv = parsed.get("field_values") if isinstance(parsed.get("field_values"), dict) else parsed
+	clean_fv: dict[str, Any] = {}
+	overflow_notes: list[str] = []
+
+	for fld in schema_fields:
+		fk = str(fld.get("key") or "")
+		fl = str(fld.get("label") or fk)
+		ft = str(fld.get("type") or "Kısa Metin")
+		fopts = [str(o).strip() for o in (fld.get("options") or []) if str(o).strip()]
+		val = raw_fv.get(fk)
+		if val is None and fl in raw_fv:
+			val = raw_fv.get(fl)
+
+		if ft == "Onay Kutusu":
+			if isinstance(val, bool):
+				clean_fv[fk] = val
+			else:
+				vf = _tr_fold(val)
+				clean_fv[fk] = vf in ("true", "1", "evet", "var", "onay", "dogrulandi", "tamam", "yes")
+		elif ft == "Seçenek Listesi":
+			eff_opts = fopts if fopts else ["Belirtilmedi"]
+			raw_str = str(val or "").strip()
+			matched_opt = None
+			if raw_str in eff_opts:
+				matched_opt = raw_str
+			elif raw_str:
+				rf = _tr_fold(raw_str)
+				for cand_o in eff_opts:
+					cf = _tr_fold(cand_o)
+					if rf == cf or (len(rf) >= 3 and (rf in cf or cf in rf)):
+						matched_opt = cand_o
+						break
+			if matched_opt is not None:
+				clean_fv[fk] = matched_opt
+			else:
+				clean_fv[fk] = eff_opts[0]
+				if raw_str:
+					overflow_notes.append(f"{fl}: {raw_str}")
+		else:
+			if isinstance(val, list):
+				clean_fv[fk] = ", ".join(str(x).strip() for x in val if str(x).strip())
+			elif val is None:
+				clean_fv[fk] = ""
+			else:
+				clean_fv[fk] = str(val).strip()
+
+	base_extra = str(parsed.get("extra_notes") or "").strip()
+	if overflow_notes:
+		ov_txt = "; ".join(overflow_notes)
+		base_extra = f"{base_extra}\nEk Eşleşme Notu: {ov_txt}".strip() if base_extra else ov_txt
+
+	return True, {"field_values": clean_fv, "extra_notes": base_extra}, used_model
+
+
+def generate_care_stakeholder_notes_ai(
+	*,
+	api_key: str,
+	model: str = "gemini-3-flash-preview",
+	plan_kind: str = "Omaha",
+	plan_summary_text: str,
+	anon_context: str = "",
+	school_name: str = "Okul Reviri",
+	nurse_name: str = "Okul Revir Sorumlusu",
+	sensitive_names: list[str] | None = None,
+) -> tuple[bool, dict[str, str], str]:
+	"""Bakım planından veya özel şablondan KVKK uyumlu Veli ve Öğretmen bilgilendirme taslakları üretir."""
+	clean_key = (api_key or "").strip()
+	if not clean_key:
+		return False, {"error": _OFFLINE_AI_WARNING_MSG}, ""
+
+	safe_plan = gai.anonymize_free_text(str(plan_summary_text or "").strip(), sensitive_names)
+	safe_ctx = gai.anonymize_free_text(str(anon_context or "").strip(), sensitive_names)
+
+	prompt = f"""Okul sağlığı hemşiresi adına aşağıdaki {plan_kind} bakım/izlem planı için iki ayrı kısa, nazik ve uygulanabilir bilgilendirme metni üret:
+
+[KURUM]: {school_name} — {nurse_name}
+[ANONİM ÖĞRENCİ PROFİLİ]: {safe_ctx or 'Belirtilmedi'}
+[BAKIM / İZLEM PLANI ÖZETİ]:
+{safe_plan}
+
+Kurallar:
+1. "guardian_note": Veliye yönelik güven verici, net, ev-okul işbirliğini anlatan kısa mesaj ([ÖĞRENCİ_ADI] yer tutucusunu kullan, tıbbi tanı koyma iddiası taşımasın).
+2. "teacher_note": Sınıf/branş öğretmenine yönelik, öğrencinin özel tıbbi mahremiyetini zedelemeden yalnızca ders/teneffüs/beden eğitimi sırasında dikkat edilecek pratik gözlem ve hangi durumda revire yönlendirileceğini anlatan kısa not ([ÖĞRENCİ_ADI] yer tutucusunu kullan).
+
+Yanıtı YALNIZCA aşağıdaki JSON şemasıyla Türkçe döndür:
+{{
+  "guardian_note": "Sayın Velimiz, ...",
+  "teacher_note": "Değerli Öğretmenimiz, ..."
+}}"""
+
+	ok, raw, used_model = gai.call_gemini(prompt, api_key=clean_key, model=model, expect_json=True)
+	if not ok:
+		return False, {"error": raw}, used_model
+	parsed = gai._parse_json_response(raw)
+	if not parsed or (not parsed.get("guardian_note") and not parsed.get("teacher_note")):
+		return False, {"error": "Bilgilendirme notu JSON olarak ayrıştırılamadı."}, used_model
+	return (
+		True,
+		{
+			"guardian_note": str(parsed.get("guardian_note") or "").strip(),
+			"teacher_note": str(parsed.get("teacher_note") or "").strip(),
+		},
+		used_model,
+	)
+
+
+# ==============================================================================
 # 6. MİNİMALİST OMAHA SİSTEMİ ARAYÜZÜ VE MOD SEÇİCİ (revir_ui)
 # ==============================================================================
 
@@ -1688,6 +2172,41 @@ def _populate_omaha_editor_from_plan(
 		ui.session_state[f"{base}_visit_sel"] = matched_lbl
 
 
+def _resolve_ai_bundle(
+	ai_bundle_fn: Callable[[int], dict[str, Any]] | None,
+	person_id: int,
+	default_nurse: str,
+) -> dict[str, Any]:
+	bundle: dict[str, Any] = {}
+	if callable(ai_bundle_fn):
+		try:
+			bundle = dict(ai_bundle_fn(int(person_id)) or {})
+		except Exception:
+			bundle = {}
+	api_key = str(bundle.get("api_key") or gai.get_api_key() or "").strip()
+	enabled = bool(bundle.get("enabled")) if "enabled" in bundle else bool(api_key)
+	if not api_key:
+		enabled = False
+	return {
+		"enabled": enabled,
+		"api_key": api_key,
+		"model": str(bundle.get("model") or "gemini-3-flash-preview"),
+		"anon_context": str(bundle.get("anon_context") or ""),
+		"sensitive_names": list(bundle.get("sensitive_names") or []),
+		"school_name": str(bundle.get("school_name") or "Okul Reviri"),
+		"nurse_name": str(bundle.get("nurse_name") or default_nurse or "Okul Revir Sorumlusu"),
+		"display_student_name": str(bundle.get("display_student_name") or "Öğrencimiz"),
+	}
+
+
+def _personalize_stakeholder_placeholder(text: str, display_name: str) -> str:
+	target = str(display_name or "Öğrencimiz").strip() or "Öğrencimiz"
+	out = str(text or "")
+	for token in ("[ÖĞRENCİ_ADI]", "[Öğrenci Adı]", "[OGRENCI_ADI]", "[Öğrenci]"):
+		out = out.replace(token, target)
+	return out
+
+
 def render_omaha_care_plan_section(
 	connect_db_fn: Callable[[], sqlite3.Connection],
 	person_id: int,
@@ -1698,6 +2217,7 @@ def render_omaha_care_plan_section(
 	on_after_mutation_fn: Callable[[int], None] | None = None,
 	show_active_plans: bool = True,
 	mask_medical_fn: Callable[[str], str] | None = None,
+	ai_bundle_fn: Callable[[int], dict[str, Any]] | None = None,
 ) -> None:
 	"""
 	Minimalist, Dark Mode / Liquid Glass uyumlu Türkçe Omaha Sistemi bakım planı oluşturma,
@@ -1797,12 +2317,197 @@ def render_omaha_care_plan_section(
 					ui.rerun(scope="fragment")
 
 	# --- B. Omaha Bakım Planı Oluşturma / Düzenleme Formu ---
+	ai_info = _resolve_ai_bundle(ai_bundle_fn, person_id, default_nurse)
+	k_ai_txt = f"{base}_ai_freetext"
+	k_ai_msg = f"{base}_ai_status_msg"
+	k_ai_sug_ints = f"{base}_ai_extra_ints"
+	k_ai_notes = f"{base}_ai_stakeholder_notes"
+	has_omh_ai_state = bool(
+		ui.session_state.get(k_ai_msg)
+		or ui.session_state.get(k_ai_sug_ints)
+		or ui.session_state.get(k_ai_notes)
+	)
+
 	exp_title = (
 		f"✏️ Omaha Bakım Planını Düzenle (#{edit_plan_id})"
 		if edit_plan_id is not None
 		else "➕ Yeni Omaha Bakım Planı Oluştur"
 	)
 	with ui.expander(exp_title, expanded=True):
+		with ui.expander(
+			"✨ Yapay Zeka Desteği (Yazıdan AI ile Doldur · Ek Girişim Öner · Veli/Öğretmen Notu)",
+			expanded=has_omh_ai_state,
+		):
+			if not ai_info["enabled"]:
+				ui.warning(_OFFLINE_AI_WARNING_MSG)
+			ai_free_inp = ui.text_area(
+				"Serbest Klinik Gözlem / Revir Notu (KVKK Korumalı — İsim/TC/Telefon Otomatik Maskelenir)",
+				key=k_ai_txt,
+				height=68,
+				placeholder="Örn: Öğrenci beden eğitimi dersinde hırıltılı solunum ve öksürükle revire geldi, çantasında kurtarıcı inhaler yoktu...",
+			)
+			ai_b1, ai_b2, ai_b3 = ui.columns([1.45, 1.2, 1.65])
+			with ai_b1:
+				click_ai_fill = ui.button(
+					"✨ Yazıdan AI ile Doldur",
+					key=f"{base}_ai_fill_btn",
+					type="primary",
+					use_container_width=True,
+				)
+			with ai_b2:
+				click_ai_extra = ui.button(
+					"💡 Ek Girişim Öner",
+					key=f"{base}_ai_sug_int_btn",
+					use_container_width=True,
+				)
+			with ai_b3:
+				click_ai_notes = ui.button(
+					"👨‍👩‍👧 Veli / Öğretmen Bilgilendirme Notu Üret",
+					key=f"{base}_ai_notes_btn",
+					use_container_width=True,
+				)
+
+			if click_ai_fill:
+				if not ai_info["enabled"]:
+					ui.session_state[k_ai_msg] = ("warn", _OFFLINE_AI_WARNING_MSG)
+				else:
+					with ui.spinner("Gemini AI klinik gözlemi Omaha Sistemi alanlarına dönüştürüyor..."):
+						ok_ai, draft_ai, used_m = parse_omaha_plan_from_free_text_ai(
+							api_key=ai_info["api_key"],
+							model=ai_info["model"],
+							free_text=ai_free_inp,
+							anon_context=ai_info["anon_context"],
+							sensitive_names=ai_info["sensitive_names"],
+						)
+					if ok_ai:
+						apply_omaha_template_to_editor_state(prefix, person_id, draft_ai)
+						ui.session_state[k_ai_msg] = (
+							"ok",
+							f"✅ Omaha taslağı Gemini AI ({used_m}) ile aşağıdaki form alanlarına dolduruldu. Lütfen kontrol edip **💾 Omaha Bakım Planını Kaydet** butonuna basın.",
+						)
+						ui.rerun(scope="fragment")
+					else:
+						ui.session_state[k_ai_msg] = ("err", str(draft_ai.get("error") or "AI yanıtı alınamadı."))
+
+			if click_ai_extra:
+				if not ai_info["enabled"]:
+					ui.session_state[k_ai_msg] = ("warn", _OFFLINE_AI_WARNING_MSG)
+				else:
+					cur_pcode = str(ui.session_state.get(k_prob) or "22").zfill(2)
+					cur_signs_all = list(ui.session_state.get(k_signs_sel) or []) + list(ui.session_state.get(k_cus_list) or [])
+					cur_ints_all = list(ui.session_state.get(k_int_buf) or [])
+					with ui.spinner("Gemini AI seçili Omaha problemine uygun ek girişimler hazırlıyor..."):
+						ok_ex, ex_list, ex_msg, used_m = suggest_extra_omaha_interventions_ai(
+							api_key=ai_info["api_key"],
+							model=ai_info["model"],
+							problem_code=cur_pcode,
+							scope_modifier=str(ui.session_state.get(k_scope) or "Birey"),
+							status_modifier=str(ui.session_state.get(k_status) or "Mevcut"),
+							signs=cur_signs_all,
+							existing_interventions=cur_ints_all,
+							anon_context=ai_info["anon_context"],
+							sensitive_names=ai_info["sensitive_names"],
+						)
+					if ok_ex:
+						ui.session_state[k_ai_sug_ints] = {"items": ex_list, "rationale": ex_msg, "model": used_m}
+						ui.session_state.pop(k_ai_msg, None)
+					else:
+						ui.session_state[k_ai_msg] = ("err", ex_msg)
+
+			if click_ai_notes:
+				if not ai_info["enabled"]:
+					ui.session_state[k_ai_msg] = ("warn", _OFFLINE_AI_WARNING_MSG)
+				else:
+					cur_pcode = str(ui.session_state.get(k_prob) or "22").zfill(2)
+					p_meta = OMAHA_PROBLEMS_BY_CODE.get(cur_pcode, OMAHA_PROBLEMS[0])
+					cur_signs_all = list(ui.session_state.get(k_signs_sel) or []) + list(ui.session_state.get(k_cus_list) or [])
+					cur_ints_all = list(ui.session_state.get(k_int_buf) or [])
+					plan_txt = (
+						f"Omaha Problemi: [{p_meta['code']}] {p_meta['name']} ({ui.session_state.get(k_scope)} / {ui.session_state.get(k_status)})\n"
+						f"Belirtiler: {', '.join(cur_signs_all) or 'Belirtilmedi'}\n"
+						f"Planlanan Girişimler: "
+						+ ("; ".join(f"{i.get('category')} - {i.get('target_name')} ({i.get('custom_detail') or ''})" for i in cur_ints_all) or "Belirtilmedi")
+						+ f"\nKlinik Özet / Not: {ui.session_state.get(k_summary) or ai_free_inp or ''}"
+					)
+					with ui.spinner("Gemini AI veli ve öğretmen bilgilendirme taslaklarını hazırlıyor..."):
+						ok_nt, nt_data, used_m = generate_care_stakeholder_notes_ai(
+							api_key=ai_info["api_key"],
+							model=ai_info["model"],
+							plan_kind="Omaha Sistemi",
+							plan_summary_text=plan_txt,
+							anon_context=ai_info["anon_context"],
+							school_name=ai_info["school_name"],
+							nurse_name=ai_info["nurse_name"],
+							sensitive_names=ai_info["sensitive_names"],
+						)
+					if ok_nt:
+						g_txt = _personalize_stakeholder_placeholder(nt_data.get("guardian_note", ""), ai_info["display_student_name"])
+						t_txt = _personalize_stakeholder_placeholder(nt_data.get("teacher_note", ""), ai_info["display_student_name"])
+						ui.session_state[k_ai_notes] = {"guardian": g_txt, "teacher": t_txt, "model": used_m}
+						ui.session_state[f"{base}_ai_g_txa"] = g_txt
+						ui.session_state[f"{base}_ai_t_txa"] = t_txt
+						ui.session_state.pop(k_ai_msg, None)
+					else:
+						ui.session_state[k_ai_msg] = ("err", str(nt_data.get("error") or "Bilgilendirme notu üretilemedi."))
+
+			saved_msg = ui.session_state.get(k_ai_msg)
+			if isinstance(saved_msg, tuple) and len(saved_msg) == 2:
+				m_kind, m_body = saved_msg
+				if m_kind == "ok":
+					ui.info(m_body)
+				elif m_kind == "warn":
+					ui.warning(m_body)
+				else:
+					ui.error(f"Gemini AI uyarısı: {m_body}")
+
+			saved_extra = ui.session_state.get(k_ai_sug_ints)
+			if isinstance(saved_extra, dict) and saved_extra.get("items"):
+				ui.caption(f"💡 **Önerilen Ek Girişimler ({saved_extra.get('model') or 'Gemini'}):** {saved_extra.get('rationale') or ''}")
+				ex_items: list[dict[str, Any]] = list(saved_extra["items"])
+				for ex_i, ex_it in enumerate(ex_items):
+					ec1, ec2 = ui.columns([4.8, 0.9], vertical_alignment="center")
+					with ec1:
+						det_p = f" — {ex_it['custom_detail']}" if ex_it.get("custom_detail") else ""
+						ui.markdown(f"- **{ex_it['category']}** · `[{ex_it['target_code']}]` {ex_it['target_name']}{det_p}")
+					with ec2:
+						if ui.button("➕ Ekle", key=f"{base}_ai_pick_ex_{ex_i}", use_container_width=True):
+							buf_cur = list(ui.session_state.get(k_int_buf) or [])
+							buf_cur.append(dict(ex_it))
+							ui.session_state[k_int_buf] = buf_cur
+							ex_items.pop(ex_i)
+							if ex_items:
+								ui.session_state[k_ai_sug_ints] = {**saved_extra, "items": ex_items}
+							else:
+								ui.session_state.pop(k_ai_sug_ints, None)
+							ui.rerun(scope="fragment")
+				ea1, ea2 = ui.columns([2.5, 1.2])
+				with ea1:
+					if ui.button("➕ Tüm Önerileri Girişimlere Aktar", key=f"{base}_ai_add_all_ex", use_container_width=True):
+						buf_cur = list(ui.session_state.get(k_int_buf) or [])
+						buf_cur.extend(dict(x) for x in ex_items)
+						ui.session_state[k_int_buf] = buf_cur
+						ui.session_state.pop(k_ai_sug_ints, None)
+						ui.rerun(scope="fragment")
+				with ea2:
+					if ui.button("✖️ Önerileri Kapat", key=f"{base}_ai_cls_ex", use_container_width=True):
+						ui.session_state.pop(k_ai_sug_ints, None)
+						ui.rerun(scope="fragment")
+
+			saved_notes = ui.session_state.get(k_ai_notes)
+			if isinstance(saved_notes, dict):
+				nc1, nc2 = ui.columns(2)
+				with nc1:
+					ui.text_area("📨 Veli Bilgilendirme Notu Taslağı", height=105, key=f"{base}_ai_g_txa")
+				with nc2:
+					ui.text_area("🏫 Öğretmen Bilgilendirme Notu Taslağı", height=105, key=f"{base}_ai_t_txa")
+				if ui.button("✖️ Bilgilendirme Taslaklarını Kapat", key=f"{base}_ai_cls_notes"):
+					ui.session_state.pop(k_ai_notes, None)
+					ui.session_state.pop(f"{base}_ai_g_txa", None)
+					ui.session_state.pop(f"{base}_ai_t_txa", None)
+					ui.rerun(scope="fragment")
+
+			ui.render_clinical_support_notice("ai_ocr")
+
 		# 1. Problem Sınıflama ve Düzenleyiciler
 		ui.markdown("##### 1. 🌐 Problem Sınıflama ve Düzenleyiciler")
 		f_c1, f_c2, f_c3 = ui.columns([1.35, 1.45, 1.7])
@@ -2314,6 +3019,54 @@ def render_omaha_care_plan_section(
 						ui.success(f"{n_stage} BDD puanlaması kaydedildi.")
 						ui.rerun(scope="fragment")
 
+			# Kayıtlı Omaha kartı üzerinden tek tıkla Veli / Öğretmen Bilgilendirme Notu (AI)
+			k_card_nt = f"{base}_card_notes_{pid}"
+			if ui.button("👨‍👩‍👧 Veli / Öğretmen Bilgilendirme Notu Üret (AI)", key=f"{base}_card_ai_notes_btn_{pid}"):
+				if not ai_info["enabled"]:
+					ui.session_state[k_card_nt] = {"error": _OFFLINE_AI_WARNING_MSG}
+				else:
+					c_signs = list(pl.get("signs_selected") or []) + list(pl.get("signs_custom") or [])
+					c_ints = list(pl.get("interventions") or [])
+					c_summary = (
+						f"Omaha Problemi: [{pl['problem_code']}] {pl['problem_name']} ({pl['scope_modifier']} / {pl['status_modifier']})\n"
+						f"BDD Gelişimi: {bdd_badge}\n"
+						f"Belirtiler: {', '.join(c_signs) or 'Belirtilmedi'}\n"
+						f"Girişimler: "
+						+ ("; ".join(f"{i.get('category')}: {i.get('target_name')} ({i.get('custom_detail') or ''})" for i in c_ints) or "Belirtilmedi")
+						+ f"\nKlinik Özet: {pl.get('clinical_summary') or ''}"
+					)
+					with ui.spinner("Gemini AI veli ve öğretmen bilgilendirme notlarını hazırlıyor..."):
+						ok_cn, cn_data, used_cm = generate_care_stakeholder_notes_ai(
+							api_key=ai_info["api_key"],
+							model=ai_info["model"],
+							plan_kind="Omaha Sistemi",
+							plan_summary_text=c_summary,
+							anon_context=ai_info["anon_context"],
+							school_name=ai_info["school_name"],
+							nurse_name=ai_info["nurse_name"],
+							sensitive_names=ai_info["sensitive_names"],
+						)
+					if ok_cn:
+						cg = _personalize_stakeholder_placeholder(cn_data.get("guardian_note", ""), ai_info["display_student_name"])
+						ct = _personalize_stakeholder_placeholder(cn_data.get("teacher_note", ""), ai_info["display_student_name"])
+						ui.session_state[k_card_nt] = {"guardian": cg, "teacher": ct, "model": used_cm}
+						ui.session_state[f"{base}_cg_txa_{pid}"] = cg
+						ui.session_state[f"{base}_ct_txa_{pid}"] = ct
+					else:
+						ui.session_state[k_card_nt] = {"error": str(cn_data.get("error") or "Bilgilendirme notu üretilemedi.")}
+
+			card_nt_state = ui.session_state.get(k_card_nt)
+			if isinstance(card_nt_state, dict):
+				if card_nt_state.get("error"):
+					ui.warning(str(card_nt_state["error"]))
+				else:
+					cnc1, cnc2 = ui.columns(2)
+					with cnc1:
+						ui.text_area("📨 Veli Bilgilendirme Notu Taslağı", height=100, key=f"{base}_cg_txa_{pid}")
+					with cnc2:
+						ui.text_area("🏫 Öğretmen Bilgilendirme Notu Taslağı", height=100, key=f"{base}_ct_txa_{pid}")
+				ui.render_clinical_support_notice("ai_ocr")
+
 
 def apply_omaha_template_to_editor_state(
 	prefix: str,
@@ -2395,6 +3148,7 @@ def render_personal_templates_manager(
 	on_after_mutation_fn: Callable[[int], None] | None = None,
 	show_active_plans: bool = True,
 	mask_medical_fn: Callable[[str], str] | None = None,
+	ai_bundle_fn: Callable[[int], dict[str, Any]] | None = None,
 ) -> None:
 	"""
 	Faz 3 Kişisel Şablon Yöneticisi ('⭐ Şablonlarım'):
@@ -2509,6 +3263,131 @@ def render_personal_templates_manager(
 				else:
 					schema_fields = list(active_tpl.get("schema_fields") or [])
 					eff_form_title = str(active_tpl["title"])
+
+				tpl_ai_info = _resolve_ai_bundle(ai_bundle_fn, person_id, default_nurse)
+				k_tai_txt = f"{tbase}_ai_freetext"
+				k_tai_msg = f"{tbase}_ai_msg"
+				k_tai_notes = f"{tbase}_ai_notes"
+				w_prefix_active = f"{tbase}_fv_{picked_tid if edit_rec_id is None else f'edit_{edit_rec_id}'}"
+				has_tpl_ai_state = bool(ui.session_state.get(k_tai_msg) or ui.session_state.get(k_tai_notes))
+
+				with ui.expander(
+					"✨ Yazıdan Şablonu AI ile Doldur & Veli/Öğretmen Notu (KVKK Korumalı)",
+					expanded=has_tpl_ai_state,
+				):
+					if not tpl_ai_info["enabled"]:
+						ui.warning(_OFFLINE_AI_WARNING_MSG)
+					tpl_free_inp = ui.text_area(
+						"Serbest Klinik Gözlem / Not (Şablon Alanlarına Otomatik Eşleştirilir)",
+						key=k_tai_txt,
+						height=66,
+						placeholder="Örn: Öğrencinin soğuk hava ve toz tetikleyicisi var, kurtarıcı inhaleri revir dolabında, spacer tekniği doğrulandı...",
+					)
+					tb1, tb2 = ui.columns(2)
+					with tb1:
+						click_tpl_ai_fill = ui.button(
+							"✨ Yazıdan Şablonu AI ile Doldur",
+							key=f"{tbase}_ai_fill_btn",
+							type="primary",
+							use_container_width=True,
+						)
+					with tb2:
+						click_tpl_ai_notes = ui.button(
+							"👨‍👩‍👧 Veli / Öğretmen Bilgilendirme Notu Üret",
+							key=f"{tbase}_ai_notes_btn",
+							use_container_width=True,
+						)
+
+					if click_tpl_ai_fill:
+						if not tpl_ai_info["enabled"]:
+							ui.session_state[k_tai_msg] = ("warn", _OFFLINE_AI_WARNING_MSG)
+						else:
+							with ui.spinner("Gemini AI serbest metni şablon alanlarına yerleştiriyor..."):
+								ok_tf, tf_data, used_tm = fill_custom_template_from_text_ai(
+									api_key=tpl_ai_info["api_key"],
+									model=tpl_ai_info["model"],
+									template_title=eff_form_title,
+									schema_fields=schema_fields,
+									free_text=tpl_free_inp,
+									anon_context=tpl_ai_info["anon_context"],
+									sensitive_names=tpl_ai_info["sensitive_names"],
+								)
+							if ok_tf:
+								for fld in schema_fields:
+									fk = str(fld.get("key") or "")
+									if fk in tf_data["field_values"]:
+										ui.session_state[f"{w_prefix_active}_{fk}"] = tf_data["field_values"][fk]
+								if tf_data.get("extra_notes"):
+									ui.session_state[f"{tbase}_rec_extra"] = str(tf_data["extra_notes"])
+								ui.session_state[k_tai_msg] = (
+									"ok",
+									f"✅ Şablon alanları Gemini AI ({used_tm}) ile dolduruldu. Lütfen kontrol edip **💾 Şablon Kaydını Öğrenciye Kaydet** butonuna basın.",
+								)
+								ui.rerun(scope="fragment")
+							else:
+								ui.session_state[k_tai_msg] = ("err", str(tf_data.get("error") or "Şablon AI ile doldurulamadı."))
+
+					if click_tpl_ai_notes:
+						if not tpl_ai_info["enabled"]:
+							ui.session_state[k_tai_msg] = ("warn", _OFFLINE_AI_WARNING_MSG)
+						else:
+							summary_lines = [f"Şablon: {eff_form_title}"]
+							for fld in schema_fields:
+								fk = str(fld.get("key") or "")
+								fl = str(fld.get("label") or fk)
+								cur_v = ui.session_state.get(f"{w_prefix_active}_{fk}", "")
+								if isinstance(cur_v, bool):
+									cur_v = "Evet" if cur_v else "Hayır"
+								summary_lines.append(f"- {fl}: {cur_v}")
+							if ui.session_state.get(f"{tbase}_rec_extra"):
+								summary_lines.append(f"Ek Not: {ui.session_state.get(f'{tbase}_rec_extra')}")
+							elif tpl_free_inp:
+								summary_lines.append(f"Gözlem Notu: {tpl_free_inp}")
+							with ui.spinner("Gemini AI veli ve öğretmen bilgilendirme notlarını hazırlıyor..."):
+								ok_tn, tn_data, used_tnm = generate_care_stakeholder_notes_ai(
+									api_key=tpl_ai_info["api_key"],
+									model=tpl_ai_info["model"],
+									plan_kind=f"Özel İzlem Şablonu ({eff_form_title})",
+									plan_summary_text="\n".join(summary_lines),
+									anon_context=tpl_ai_info["anon_context"],
+									school_name=tpl_ai_info["school_name"],
+									nurse_name=tpl_ai_info["nurse_name"],
+									sensitive_names=tpl_ai_info["sensitive_names"],
+								)
+							if ok_tn:
+								tg = _personalize_stakeholder_placeholder(tn_data.get("guardian_note", ""), tpl_ai_info["display_student_name"])
+								tt = _personalize_stakeholder_placeholder(tn_data.get("teacher_note", ""), tpl_ai_info["display_student_name"])
+								ui.session_state[k_tai_notes] = {"guardian": tg, "teacher": tt, "model": used_tnm}
+								ui.session_state[f"{tbase}_ai_g_txa"] = tg
+								ui.session_state[f"{tbase}_ai_t_txa"] = tt
+								ui.session_state.pop(k_tai_msg, None)
+							else:
+								ui.session_state[k_tai_msg] = ("err", str(tn_data.get("error") or "Bilgilendirme notu üretilemedi."))
+
+					t_msg = ui.session_state.get(k_tai_msg)
+					if isinstance(t_msg, tuple) and len(t_msg) == 2:
+						tk, tbody = t_msg
+						if tk == "ok":
+							ui.info(tbody)
+						elif tk == "warn":
+							ui.warning(tbody)
+						else:
+							ui.error(f"Gemini AI uyarısı: {tbody}")
+
+					t_notes = ui.session_state.get(k_tai_notes)
+					if isinstance(t_notes, dict):
+						tnc1, tnc2 = ui.columns(2)
+						with tnc1:
+							ui.text_area("📨 Veli Bilgilendirme Notu Taslağı", height=100, key=f"{tbase}_ai_g_txa")
+						with tnc2:
+							ui.text_area("🏫 Öğretmen Bilgilendirme Notu Taslağı", height=100, key=f"{tbase}_ai_t_txa")
+						if ui.button("✖️ Taslakları Kapat", key=f"{tbase}_ai_cls_notes"):
+							ui.session_state.pop(k_tai_notes, None)
+							ui.session_state.pop(f"{tbase}_ai_g_txa", None)
+							ui.session_state.pop(f"{tbase}_ai_t_txa", None)
+							ui.rerun(scope="fragment")
+
+					ui.render_clinical_support_notice("ai_ocr")
 
 				collected_values: dict[str, Any] = {}
 				for fld in schema_fields:

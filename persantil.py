@@ -143,7 +143,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.64.0"
+_DEFAULT_APP_VERSION = "1.65.0"
 
 CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
 
@@ -16779,6 +16779,20 @@ def render_care_plan_mode_hub(person_id: int, prefix: str = "cp") -> None:
 				ui.session_state[mode_key] = "⭐ Şablonlarım"
 				ui.rerun(scope="fragment")
 
+	def _omaha_ai_bundle(pid: int) -> dict[str, Any]:
+		ai_on, ai_key, ai_model = _get_active_gemini_config()
+		anon_ctx, sensitive, raw_full_name = _build_person_anon_bundle(pid)
+		return {
+			"enabled": bool(ai_on),
+			"api_key": ai_key if ai_on else "",
+			"model": ai_model,
+			"anon_context": anon_ctx,
+			"sensitive_names": sensitive,
+			"school_name": app_cfg.get("school_name", "Okul Reviri"),
+			"nurse_name": default_nurse,
+			"display_student_name": mask_kvkk_value(raw_full_name, "name"),
+		}
+
 	if selected_mode == "🌐 Omaha Sistemi":
 		ocare.render_omaha_care_plan_section(
 			connect_db,
@@ -16789,6 +16803,7 @@ def render_care_plan_mode_hub(person_id: int, prefix: str = "cp") -> None:
 			on_after_mutation_fn=sync_after_person_mutation,
 			show_active_plans=is_section_visible("care_active_plans"),
 			mask_medical_fn=lambda s: mask_kvkk_value(s, "medical"),
+			ai_bundle_fn=_omaha_ai_bundle,
 		)
 	elif selected_mode == "⭐ Şablonlarım":
 		ocare.render_personal_templates_manager(
@@ -16800,6 +16815,7 @@ def render_care_plan_mode_hub(person_id: int, prefix: str = "cp") -> None:
 			on_after_mutation_fn=sync_after_person_mutation,
 			show_active_plans=is_section_visible("care_active_plans"),
 			mask_medical_fn=lambda s: mask_kvkk_value(s, "medical"),
+			ai_bundle_fn=_omaha_ai_bundle,
 		)
 	else:
 		render_nanda_care_plan_editor(person_id, prefix=prefix)
