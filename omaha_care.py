@@ -3112,6 +3112,7 @@ def apply_omaha_template_to_editor_state(
 	ui.session_state[f"{base}_bdd_k"] = clamp_bdd_score(default_values.get("bdd_k", 3))
 	ui.session_state[f"{base}_bdd_b"] = clamp_bdd_score(default_values.get("bdd_b", 3))
 	ui.session_state[f"{base}_bdd_s"] = clamp_bdd_score(default_values.get("bdd_s", 3))
+	ui.session_state.pop(f"{prefix}_tplm_{person_id}_rec_edit_id", None)
 	ui.session_state[f"{prefix}_care_mode_{person_id}"] = "🌐 Omaha Sistemi"
 
 
@@ -3136,6 +3137,9 @@ def apply_nanda_template_to_editor_state(
 	ui.session_state[f"{prefix}_mon_{person_id}"] = str(default_values.get("monitoring") or "")
 	ui.session_state[f"{prefix}_esc_{person_id}"] = str(default_values.get("escalation") or "")
 	ui.session_state[f"{prefix}_stat_{person_id}"] = str(default_values.get("status") or "Aktif - İzlemde")
+	if compiled_facts:
+		ui.session_state[f"{prefix}_facts_last_auto_{person_id}"] = compiled_facts
+	ui.session_state.pop(f"{prefix}_tplm_{person_id}_rec_edit_id", None)
 	ui.session_state[f"{prefix}_care_mode_{person_id}"] = "🩺 NANDA-I"
 
 

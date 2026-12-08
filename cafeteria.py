@@ -1296,6 +1296,14 @@ def ensure_cafeteria_tables(connection: sqlite3.Connection) -> None:
 			response_json TEXT NOT NULL,
 			fetched_at TEXT NOT NULL
 		);
+
+		CREATE TABLE IF NOT EXISTS cafeteria_period_locks (
+			year_month TEXT PRIMARY KEY,
+			is_locked INTEGER NOT NULL DEFAULT 1,
+			locked_by TEXT DEFAULT '',
+			lock_note TEXT DEFAULT '',
+			locked_at TEXT NOT NULL
+		);
 		"""
 	)
 	diner_cols = {row["name"] for row in connection.execute("PRAGMA table_info(cafeteria_diners)")}
@@ -1309,6 +1317,8 @@ def ensure_cafeteria_tables(connection: sqlite3.Connection) -> None:
 	purch_cols = {row["name"] for row in connection.execute("PRAGMA table_info(cafeteria_purchases)")}
 	if "invoice_name" not in purch_cols:
 		connection.execute("ALTER TABLE cafeteria_purchases ADD COLUMN invoice_name TEXT DEFAULT ''")
+	if "discount_amount" not in purch_cols:
+		connection.execute("ALTER TABLE cafeteria_purchases ADD COLUMN discount_amount REAL NOT NULL DEFAULT 0.0")
 	pitem_cols = {row["name"] for row in connection.execute("PRAGMA table_info(cafeteria_purchase_items)")}
 	if "canonical_name" not in pitem_cols:
 		connection.execute("ALTER TABLE cafeteria_purchase_items ADD COLUMN canonical_name TEXT DEFAULT ''")
@@ -1316,6 +1326,8 @@ def ensure_cafeteria_tables(connection: sqlite3.Connection) -> None:
 		connection.execute("ALTER TABLE cafeteria_purchase_items ADD COLUMN net_qty REAL NOT NULL DEFAULT 0.0")
 	if "net_unit" not in pitem_cols:
 		connection.execute("ALTER TABLE cafeteria_purchase_items ADD COLUMN net_unit TEXT DEFAULT ''")
+	if "discount_pct" not in pitem_cols:
+		connection.execute("ALTER TABLE cafeteria_purchase_items ADD COLUMN discount_pct REAL NOT NULL DEFAULT 0.0")
 	mplan_cols = {row["name"] for row in connection.execute("PRAGMA table_info(cafeteria_menu_plans)")}
 	if "alt_menu_note" not in mplan_cols:
 		connection.execute("ALTER TABLE cafeteria_menu_plans ADD COLUMN alt_menu_note TEXT DEFAULT ''")
@@ -3470,14 +3482,25 @@ def build_planned_menu_columnar_rows(
 	return rows
 
 
+def _day_iso_year_week(d: dict[str, Any]) -> tuple[int, int]:
+	d_iso = str(d.get("date_iso") or "").strip()[:10]
+	if d_iso:
+		try:
+			iso_cal = date.fromisoformat(d_iso).isocalendar()
+			return (int(iso_cal[0]), int(iso_cal[1]))
+		except Exception:
+			pass
+	return (int(d.get("iso_year") or 0), int(d.get("iso_week") or 0))
+
+
 def _group_month_days_by_week(days_info: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
 	weeks: list[list[dict[str, Any]]] = []
 	cur: list[dict[str, Any]] = []
-	cur_wk: int | None = None
+	cur_wk: tuple[int, int] | None = None
 	for d in days_info:
 		if not d.get("is_workday"):
 			continue
-		wk = int(d["iso_week"])
+		wk = _day_iso_year_week(d)
 		if cur_wk is None or wk != cur_wk:
 			if cur:
 				weeks.append(cur)
@@ -3509,12 +3532,12 @@ def _build_weekly_grid_rows(days_list: list[dict[str, Any]], include_weekends: b
 	max_wd = 6 if include_weekends else 4
 	rows: list[dict[int, dict[str, Any]]] = []
 	cur: dict[int, dict[str, Any]] = {}
-	cur_wk: int | None = None
+	cur_wk: tuple[int, int] | None = None
 	for d in days_list:
 		wd = int(d.get("weekday", 0))
 		if wd > max_wd:
 			continue
-		wk = int(d.get("iso_week", 0))
+		wk = _day_iso_year_week(d)
 		if cur_wk is None or wk != cur_wk:
 			if cur:
 				rows.append(cur)
@@ -5823,6 +5846,75 @@ def _format_tr_date(iso_s: Any) -> str:
 	return s
 
 
+def get_cafeteria_period_lock(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	year_month: str,
+) -> dict[str, Any] | None:
+	"""Seçili yemekhane ayı kilitliyse kilit bilgisini, açıksa None döndürür."""
+	ym = str(year_month or "").strip()[:7]
+	if not ym:
+		return None
+	with connect_db_fn() as conn:
+		ensure_cafeteria_tables(conn)
+		row = conn.execute(
+			"SELECT year_month, is_locked, locked_by, lock_note, locked_at FROM cafeteria_period_locks WHERE year_month=?",
+			(ym,),
+		).fetchone()
+		if row and int(row["is_locked"] or 0) == 1:
+			return dict(row)
+	return None
+
+
+def is_cafeteria_period_locked(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	year_month: str,
+) -> bool:
+	return get_cafeteria_period_lock(connect_db_fn, year_month) is not None
+
+
+def set_cafeteria_period_lock(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	year_month: str,
+	locked: bool,
+	*,
+	locked_by: str = "",
+	note: str = "",
+) -> dict[str, Any]:
+	"""Yemekhane ay/dönem kilidini kapatır (kilitler) veya açar."""
+	ym = str(year_month or date.today().strftime("%Y-%m")).strip()[:7]
+	now_iso = datetime.now().isoformat(timespec="minutes")
+	with connect_db_fn() as conn:
+		ensure_cafeteria_tables(conn)
+		if locked:
+			conn.execute(
+				"""INSERT INTO cafeteria_period_locks(year_month, is_locked, locked_by, lock_note, locked_at)
+				   VALUES (?, 1, ?, ?, ?)
+				   ON CONFLICT(year_month) DO UPDATE SET
+					   is_locked=1,
+					   locked_by=excluded.locked_by,
+					   lock_note=excluded.lock_note,
+					   locked_at=excluded.locked_at""",
+				(ym, str(locked_by or "Yönetici").strip(), str(note or "").strip(), now_iso),
+			)
+		else:
+			conn.execute("DELETE FROM cafeteria_period_locks WHERE year_month=?", (ym,))
+	return {"year_month": ym, "is_locked": bool(locked), "locked_at": now_iso}
+
+
+def _assert_period_unlocked_conn(conn: sqlite3.Connection, year_month: str) -> None:
+	ym = str(year_month or "").strip()[:7]
+	if not ym:
+		return
+	row = conn.execute(
+		"SELECT is_locked, locked_by, locked_at FROM cafeteria_period_locks WHERE year_month=?",
+		(ym,),
+	).fetchone()
+	if row and int(row["is_locked"] or 0) == 1:
+		raise ValueError(
+			f"🔒 {_fmt_ym(ym)} dönemi kilitlidir. Fatura, ücret veya kasa değişikliği yapmak için önce dönem kilidini açın."
+		)
+
+
 def upsert_purchase_invoice(
 	connect_db_fn: Callable[[], sqlite3.Connection],
 	*,
@@ -5834,13 +5926,15 @@ def upsert_purchase_invoice(
 	category: str = "Diğer",
 	items: list[dict[str, Any]] | None = None,
 	payment_status: str = "Ödendi",
+	discount_amount: float = 0.0,
 	document_name: str = "",
 	notes: str = "",
 ) -> int:
-	"""Fatura başlığını (fatura adı = tarih veya özel ad) ve alt ürün kalemlerini kaydeder; aylık/toplam gider hesaplamalarını tutarlı kılar."""
+	"""Fatura başlığını (fatura adı = tarih veya özel ad), iskontoyu ve alt ürün kalemlerini kaydeder (kasa defterinden bağımsızdır)."""
 	inv_dt = str(invoice_date or date.today().isoformat()).strip()[:10]
 	inv_nm = str(invoice_name or "").strip() or _format_tr_date(inv_dt)
 	ym = inv_dt[:7]
+	inv_disc = round(max(0.0, _safe_float(discount_amount, 0.0)), 2)
 	clean_items: list[dict[str, Any]] = []
 	subtotal = 0.0
 	vat_tot = 0.0
@@ -5856,36 +5950,28 @@ def upsert_purchase_invoice(
 		)
 		u_price = max(0.0, _safe_float(it.get("unit_price", it.get("Birim Fiyat (₺)", it.get("Birim Fiyatı"))), 0.0))
 		v_rate = max(0.0, _safe_float(it.get("vat_rate", it.get("KDV (%)")), 0.0))
+		disc_pct = max(0.0, min(100.0, _safe_float(it.get("discount_pct", it.get("İskonto (%)")), 0.0)))
+		disc_item_tl = max(0.0, _safe_float(it.get("discount_amount", it.get("İskonto (₺)")), 0.0))
 		explicit_line = _safe_float(
 			it.get("line_total", it.get("Tutar", it.get("Tutar (₺)", it.get("Toplam Tutar (₺)", -1.0)))),
 			-1.0,
 		)
-		base_line = qty * u_price
-		if explicit_line >= 0 and (u_price <= 0 or (v_rate == 0 and abs(explicit_line - base_line) > 0.01) or explicit_line > 0):
-			if u_price <= 0 or abs(explicit_line - base_line) > 0.05:
-				line_t = round(explicit_line, 2)
-				base_est = line_t / (1.0 + v_rate / 100.0) if v_rate > 0 else line_t
-				if qty > 0 and u_price <= 0:
-					u_price = base_est / qty
-				subtotal += base_est
-				vat_tot += max(0.0, line_t - base_est)
-			else:
-				v_amt = base_line * (v_rate / 100.0)
-				line_t = round(base_line + v_amt, 2)
-				subtotal += base_line
-				vat_tot += v_amt
-		elif base_line > 0:
-			v_amt = base_line * (v_rate / 100.0)
-			line_t = round(base_line + v_amt, 2)
-			subtotal += base_line
-			vat_tot += v_amt
-		elif explicit_line >= 0:
+		price_src = str(it.get("_price_source") or "").strip().lower()
+
+		if (price_src == "total" and explicit_line >= 0) or (u_price <= 0 and explicit_line >= 0):
 			line_t = round(explicit_line, 2)
 			base_est = line_t / (1.0 + v_rate / 100.0) if v_rate > 0 else line_t
-			if qty > 0 and base_est > 0 and u_price <= 0:
+			if qty > 0 and u_price <= 0 and base_est > 0:
 				u_price = base_est / qty
 			subtotal += base_est
 			vat_tot += max(0.0, line_t - base_est)
+		elif qty > 0 and u_price > 0:
+			gross_base = qty * u_price
+			net_base = max(0.0, gross_base * (1.0 - disc_pct / 100.0) - disc_item_tl)
+			v_amt = net_base * (v_rate / 100.0)
+			line_t = round(net_base + v_amt, 2)
+			subtotal += net_base
+			vat_tot += v_amt
 		else:
 			line_t = 0.0
 
@@ -5910,6 +5996,7 @@ def upsert_purchase_invoice(
 			"unit_type": unit,
 			"unit_price": round(u_price, 2),
 			"vat_rate": round(v_rate, 1),
+			"discount_pct": round(disc_pct, 2),
 			"line_total": line_t,
 			"expiry_date": str(it.get("expiry_date") or it.get("SKT") or it.get("SKT (Ops.)") or "").strip()[:10],
 			"notes": str(it.get("notes") or it.get("Not") or "").strip(),
@@ -5929,42 +6016,50 @@ def upsert_purchase_invoice(
 	if hdr_cat not in PURCHASE_CATEGORIES:
 		hdr_cat = "Diğer"
 
-	tot_amt = round(subtotal + vat_tot, 2)
+	tot_amt = round(max(0.0, subtotal + vat_tot - inv_disc), 2)
 	subtotal = round(subtotal, 2)
 	vat_tot = round(vat_tot, 2)
 	now_iso = datetime.now().isoformat(timespec="minutes")
 
 	with connect_db_fn() as conn:
 		ensure_cafeteria_tables(conn)
-		if purchase_id is not None and conn.execute("SELECT 1 FROM cafeteria_purchases WHERE id=?", (int(purchase_id),)).fetchone():
+		_assert_period_unlocked_conn(conn, ym)
+		existing_p = (
+			conn.execute("SELECT id, year_month FROM cafeteria_purchases WHERE id=?", (int(purchase_id),)).fetchone()
+			if purchase_id is not None
+			else None
+		)
+		if existing_p is not None:
+			if str(existing_p["year_month"] or "")[:7] != ym:
+				_assert_period_unlocked_conn(conn, str(existing_p["year_month"] or ""))
 			pid = int(purchase_id)
 			conn.execute(
 				"""UPDATE cafeteria_purchases
 				   SET invoice_date=?, year_month=?, invoice_name=?, invoice_no=?, supplier_name=?, category=?,
-				       subtotal_amount=?, vat_amount=?, total_amount=?, payment_status=?, document_name=?, notes=?
+				       subtotal_amount=?, vat_amount=?, discount_amount=?, total_amount=?, payment_status=?, document_name=?, notes=?
 				   WHERE id=?""",
-				(inv_dt, ym, inv_nm, invoice_no.strip(), supplier_name.strip(), hdr_cat, subtotal, vat_tot, tot_amt, payment_status, document_name, notes.strip(), pid),
+				(inv_dt, ym, inv_nm, invoice_no.strip(), supplier_name.strip(), hdr_cat, subtotal, vat_tot, inv_disc, tot_amt, payment_status, document_name, notes.strip(), pid),
 			)
 			conn.execute("DELETE FROM cafeteria_purchase_items WHERE purchase_id=?", (pid,))
 		else:
 			cur = conn.execute(
 				"""INSERT INTO cafeteria_purchases(
 					invoice_date, year_month, invoice_name, invoice_no, supplier_name, category,
-					subtotal_amount, vat_amount, total_amount, payment_status, document_name, notes, created_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-				(inv_dt, ym, inv_nm, invoice_no.strip(), supplier_name.strip(), hdr_cat, subtotal, vat_tot, tot_amt, payment_status, document_name, notes.strip(), now_iso),
+					subtotal_amount, vat_amount, discount_amount, total_amount, payment_status, document_name, notes, created_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+				(inv_dt, ym, inv_nm, invoice_no.strip(), supplier_name.strip(), hdr_cat, subtotal, vat_tot, inv_disc, tot_amt, payment_status, document_name, notes.strip(), now_iso),
 			)
 			pid = int(cur.lastrowid)
 
 		for ci in clean_items:
 			conn.execute(
 				"""INSERT INTO cafeteria_purchase_items(
-					purchase_id, item_name, category, quantity, unit_type, unit_price, vat_rate, line_total, expiry_date, notes,
+					purchase_id, item_name, category, quantity, unit_type, unit_price, vat_rate, discount_pct, line_total, expiry_date, notes,
 					canonical_name, net_qty, net_unit
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
 				(
 					pid, ci["item_name"], ci["category"], ci["quantity"], ci["unit_type"], ci["unit_price"],
-					ci["vat_rate"], ci["line_total"], ci["expiry_date"], ci["notes"],
+					ci["vat_rate"], ci["discount_pct"], ci["line_total"], ci["expiry_date"], ci["notes"],
 					ci["canonical_name"], ci["net_qty"], ci["net_unit"],
 				),
 			)
@@ -6164,6 +6259,9 @@ def update_purchase_payment_status(
 ) -> None:
 	with connect_db_fn() as conn:
 		ensure_cafeteria_tables(conn)
+		prow = conn.execute("SELECT year_month FROM cafeteria_purchases WHERE id=?", (int(purchase_id),)).fetchone()
+		if prow:
+			_assert_period_unlocked_conn(conn, str(prow["year_month"] or ""))
 		conn.execute(
 			"UPDATE cafeteria_purchases SET payment_status=? WHERE id=?",
 			(str(payment_status or "Ödendi"), int(purchase_id)),
@@ -6652,6 +6750,9 @@ def build_shopping_list_excel(shopping_data: dict[str, Any], year_month: str) ->
 def delete_purchase_by_id(connect_db_fn: Callable[[], sqlite3.Connection], purchase_id: int) -> None:
 	with connect_db_fn() as conn:
 		ensure_cafeteria_tables(conn)
+		prow = conn.execute("SELECT year_month FROM cafeteria_purchases WHERE id=?", (int(purchase_id),)).fetchone()
+		if prow:
+			_assert_period_unlocked_conn(conn, str(prow["year_month"] or ""))
 		conn.execute("DELETE FROM cafeteria_purchases WHERE id=?", (int(purchase_id),))
 
 
@@ -8852,6 +8953,7 @@ def generate_or_refresh_monthly_fees(
 
 	with connect_db_fn() as conn:
 		ensure_cafeteria_tables(conn)
+		_assert_period_unlocked_conn(conn, ym)
 		for dn in diners:
 			did = int(dn["id"])
 			is_exempt = bool(dn.get("fee_exempt")) or dn.get("role_type") == "Burslu / Ücretsiz"
@@ -8911,10 +9013,12 @@ def update_monthly_fee_row(
 	now_iso = datetime.now().isoformat(timespec="minutes")
 	with connect_db_fn() as conn:
 		ensure_cafeteria_tables(conn)
+		r_existing = conn.execute("SELECT year_month, carry_forward_debt, note FROM cafeteria_monthly_fees WHERE id=?", (int(fee_id),)).fetchone()
+		if r_existing:
+			_assert_period_unlocked_conn(conn, str(r_existing["year_month"] or ""))
 		if carry_forward_debt is None:
-			r_cf = conn.execute("SELECT carry_forward_debt, note FROM cafeteria_monthly_fees WHERE id=?", (int(fee_id),)).fetchone()
-			cf_val = float(r_cf["carry_forward_debt"] or 0.0) if r_cf else 0.0
-			cur_note = note.strip() or (str(r_cf["note"] or "") if r_cf else "")
+			cf_val = float(r_existing["carry_forward_debt"] or 0.0) if r_existing else 0.0
+			cur_note = note.strip() or (str(r_existing["note"] or "") if r_existing else "")
 		else:
 			cf_val = float(carry_forward_debt or 0.0)
 			cur_note = note.strip()
@@ -8946,6 +9050,7 @@ def carry_forward_unpaid_balances(
 	updated = 0
 	with connect_db_fn() as conn:
 		ensure_cafeteria_tables(conn)
+		_assert_period_unlocked_conn(conn, to_ym)
 		rows = conn.execute("SELECT * FROM cafeteria_monthly_fees WHERE year_month=?", (to_ym,)).fetchall()
 		for r in rows:
 			did = int(r["diner_id"])
@@ -8993,6 +9098,7 @@ def record_cash_transaction(
 
 	with connect_db_fn() as conn:
 		ensure_cafeteria_tables(conn)
+		_assert_period_unlocked_conn(conn, ym)
 		for_nm = str(for_person_name or "").strip()
 		if diner_id and not for_nm:
 			dn = conn.execute("SELECT full_name FROM cafeteria_diners WHERE id=?", (int(diner_id),)).fetchone()
@@ -9016,6 +9122,9 @@ def record_cash_transaction(
 def delete_cash_transaction(connect_db_fn: Callable[[], sqlite3.Connection], tx_id: int) -> None:
 	with connect_db_fn() as conn:
 		ensure_cafeteria_tables(conn)
+		trow = conn.execute("SELECT year_month FROM cafeteria_cash_ledger WHERE id=?", (int(tx_id),)).fetchone()
+		if trow:
+			_assert_period_unlocked_conn(conn, str(trow["year_month"] or ""))
 		conn.execute("DELETE FROM cafeteria_cash_ledger WHERE id=?", (int(tx_id),))
 
 
@@ -12127,6 +12236,7 @@ def _calc_live_invoice_details(
 				"unit_price": round(p_x, 2),
 				"vat_rate": round(vr_x, 1),
 				"line_total": round(tot_line, 2),
+				"_price_source": "total" if use_total else "unit",
 				"expiry_date": str(x.get("SKT (Ops.)") or "").strip()[:10],
 				"notes": str(x.get("Not") or "").strip(),
 				"canonical_name": canon_x,
@@ -12181,6 +12291,7 @@ def _render_invoice_editor_body(
 				else "Ödendi"
 			)
 			ui.session_state[f"{key_prefix}_notes"] = str(editing_purchase.get("notes") or "")
+			ui.session_state[f"{key_prefix}_disc"] = float(_safe_float(editing_purchase.get("discount_amount"), 0.0))
 			ui.session_state[f"{key_prefix}_items_draft"] = [dict(r) for r in (editing_purchase.get("items") or [])]
 		else:
 			dt_def = ui.session_state.get(f"{key_prefix}_date") or date.today()
@@ -12194,6 +12305,8 @@ def _render_invoice_editor_body(
 				ui.session_state[f"{key_prefix}_sup"] = ""
 			if f"{key_prefix}_notes" not in ui.session_state:
 				ui.session_state[f"{key_prefix}_notes"] = ""
+			if f"{key_prefix}_disc" not in ui.session_state:
+				ui.session_state[f"{key_prefix}_disc"] = 0.0
 			if f"{key_prefix}_st" not in ui.session_state:
 				ui.session_state[f"{key_prefix}_st"] = "Ödendi"
 
@@ -12344,16 +12457,21 @@ def _render_invoice_editor_body(
 		key=f"{key_prefix}_items_editor",
 		column_config=col_cfg,
 	)
-	inv_notes = ui.text_input("Fatura Notu (Opsiyonel)", key=f"{key_prefix}_notes")
+	nt_c1, nt_c2 = ui.columns([2.6, 1.0])
+	inv_notes = nt_c1.text_input("Fatura Notu (Opsiyonel)", key=f"{key_prefix}_notes")
+	inv_disc_tl = float(
+		nt_c2.number_input("Fatura İskontosu (₺)", min_value=0.0, step=10.0, key=f"{key_prefix}_disc") or 0.0
+	)
 
 	live_rows = ed_pi.to_dict("records")
 	ed_state_live = ui.session_state.get(f"{key_prefix}_items_editor")
-	detail_rows, sub_v, vat_v, tot_v, cnt_v = _calc_live_invoice_details(
+	detail_rows, sub_v, vat_v, tot_v_raw, cnt_v = _calc_live_invoice_details(
 		live_rows,
 		price_mode=pm_code,
 		editor_state=ed_state_live,
 		base_len=len(df_pi),
 	)
+	tot_v = round(max(0.0, tot_v_raw - inv_disc_tl), 2)
 	m1, m2, m3, m4 = ui.columns(4)
 	m1.metric("Geçerli Kalem", f"{cnt_v} ürün")
 	m2.metric("Ara Toplam (KDV Hariç)", f"{sub_v:,.2f} ₺")
@@ -12381,29 +12499,33 @@ def _render_invoice_editor_body(
 			if not save_items:
 				ui.warning("Lütfen tabloya en az 1 ürün satırı girin.")
 			else:
-				pid = upsert_purchase_invoice(
-					connect_db_fn,
-					purchase_id=editing_pid,
-					invoice_date=inv_dt.isoformat(),
-					invoice_name=inv_name,
-					invoice_no=inv_no,
-					supplier_name=inv_sup,
-					category=inv_cat,
-					items=save_items,
-					payment_status=inv_st,
-					notes=inv_notes,
-				)
-				for _clr_s in ("items_draft", "items_editor", "name", "no", "sup", "notes", "st"):
-					ui.session_state.pop(f"{key_prefix}_{_clr_s}", None)
-				ui.session_state[sig_key] = None
-				ui.session_state[prev_pm_key] = None
-				ui.session_state["caf_inv_loaded_sig"] = None
-				if not in_dialog:
-					ui.session_state["caf_purch_scope_flt"] = "Tüm Faturalar"
-				ui.session_state["caf_inv_toast"] = f"✅ '{inv_name or _format_tr_date(inv_dt.isoformat())}' faturası (#{pid}) ve {len(save_items)} ürün kalemi kaydedildi."
-				if in_dialog:
-					ui.close_dialog(all_dialogs=True)
-				ui.rerun()
+				try:
+					pid = upsert_purchase_invoice(
+						connect_db_fn,
+						purchase_id=editing_pid,
+						invoice_date=inv_dt.isoformat(),
+						invoice_name=inv_name,
+						invoice_no=inv_no,
+						supplier_name=inv_sup,
+						category=inv_cat,
+						items=save_items,
+						payment_status=inv_st,
+						discount_amount=inv_disc_tl,
+						notes=inv_notes,
+					)
+					for _clr_s in ("items_draft", "items_editor", "name", "no", "sup", "notes", "disc", "st"):
+						ui.session_state.pop(f"{key_prefix}_{_clr_s}", None)
+					ui.session_state[sig_key] = None
+					ui.session_state[prev_pm_key] = None
+					ui.session_state["caf_inv_loaded_sig"] = None
+					if not in_dialog:
+						ui.session_state["caf_purch_scope_flt"] = "Tüm Faturalar"
+					ui.session_state["caf_inv_toast"] = f"✅ '{inv_name or _format_tr_date(inv_dt.isoformat())}' faturası (#{pid}) ve {len(save_items)} ürün kalemi kaydedildi."
+					if in_dialog:
+						ui.close_dialog(all_dialogs=True)
+					ui.rerun()
+				except ValueError as exc:
+					ui.warning(str(exc))
 
 	if in_dialog and editing_pid:
 		is_pending_inv = (editing_purchase or {}).get("payment_status") == "Vadeli / Bekliyor"
@@ -12415,12 +12537,15 @@ def _render_invoice_editor_body(
 		if u1 is not None:
 			with u1:
 				if ui.button("✅ Ödendi İşaretle", key=f"{key_prefix}_btn_mark_paid", type="primary", use_container_width=True):
-					update_purchase_payment_status(connect_db_fn, editing_pid, "Ödendi")
-					ui.session_state[sig_key] = None
-					ui.session_state["caf_inv_loaded_sig"] = None
-					ui.session_state["caf_inv_toast"] = f"✅ Fatura (#{editing_pid}) 'Ödendi' olarak işaretlendi."
-					ui.close_dialog(all_dialogs=True)
-					ui.rerun()
+					try:
+						update_purchase_payment_status(connect_db_fn, editing_pid, "Ödendi")
+						ui.session_state[sig_key] = None
+						ui.session_state["caf_inv_loaded_sig"] = None
+						ui.session_state["caf_inv_toast"] = f"✅ Fatura (#{editing_pid}) 'Ödendi' olarak işaretlendi."
+						ui.close_dialog(all_dialogs=True)
+						ui.rerun()
+					except ValueError as exc:
+						ui.warning(str(exc))
 		with u2:
 			ui.download_button(
 				"📥 Faturayı Excel İndir (.xlsx)",
@@ -12432,12 +12557,15 @@ def _render_invoice_editor_body(
 			)
 		with u3:
 			if ui.button("🗑️ Faturayı Sil", key=f"{key_prefix}_btn_del_inv", use_container_width=True):
-				delete_purchase_by_id(connect_db_fn, editing_pid)
-				ui.session_state[sig_key] = None
-				ui.session_state["caf_inv_loaded_sig"] = None
-				ui.session_state["caf_inv_toast"] = f"🗑️ Fatura (#{editing_pid}) ve bağlı kalemleri silindi."
-				ui.close_dialog(all_dialogs=True)
-				ui.rerun()
+				try:
+					delete_purchase_by_id(connect_db_fn, editing_pid)
+					ui.session_state[sig_key] = None
+					ui.session_state["caf_inv_loaded_sig"] = None
+					ui.session_state["caf_inv_toast"] = f"🗑️ Fatura (#{editing_pid}) ve bağlı kalemleri silindi."
+					ui.close_dialog(all_dialogs=True)
+					ui.rerun()
+				except ValueError as exc:
+					ui.warning(str(exc))
 		with u4:
 			if ui.button("✖ Kapat", key=f"{key_prefix}_btn_close_inv", use_container_width=True):
 				ui.close_dialog(all_dialogs=True)
@@ -13443,10 +13571,13 @@ def open_saved_invoices_dialog(ctx_api: dict[str, Any], sel_ym: str, app_cfg: di
 				if st_h == "Vadeli / Bekliyor":
 					with act_cols[1]:
 						if ui.button("✅ Ödendi İşaretle", key=f"caf_inv_card_paid_{pid_i}", type="primary", use_container_width=True):
-							update_purchase_payment_status(connect_db_fn, pid_i, "Ödendi")
-							ui.session_state["caf_inv_loaded_sig"] = None
-							ui.session_state["caf_inv_toast"] = f"✅ Fatura (#{pid_i}) 'Ödendi' olarak işaretlendi."
-							ui.rerun()
+							try:
+								update_purchase_payment_status(connect_db_fn, pid_i, "Ödendi")
+								ui.session_state["caf_inv_loaded_sig"] = None
+								ui.session_state["caf_inv_toast"] = f"✅ Fatura (#{pid_i}) 'Ödendi' olarak işaretlendi."
+								ui.rerun()
+							except ValueError as exc:
+								ui.warning(str(exc))
 					dl_col, del_col = act_cols[2], act_cols[3]
 				else:
 					dl_col, del_col = act_cols[1], act_cols[2]
@@ -13461,10 +13592,13 @@ def open_saved_invoices_dialog(ctx_api: dict[str, Any], sel_ym: str, app_cfg: di
 					)
 				with del_col:
 					if ui.button("🗑️ Faturayı Sil", key=f"caf_inv_card_del_{pid_i}", use_container_width=True):
-						delete_purchase_by_id(connect_db_fn, pid_i)
-						ui.session_state["caf_inv_loaded_sig"] = None
-						ui.session_state["caf_inv_toast"] = f"🗑️ '{inv_nm_h}' faturası (#{pid_i}) silindi."
-						ui.rerun()
+						try:
+							delete_purchase_by_id(connect_db_fn, pid_i)
+							ui.session_state["caf_inv_loaded_sig"] = None
+							ui.session_state["caf_inv_toast"] = f"🗑️ '{inv_nm_h}' faturası (#{pid_i}) silindi."
+							ui.rerun()
+						except ValueError as exc:
+							ui.warning(str(exc))
 
 		# Kompakt toplu özet ve tıklanabilir hızlı seçim tablosu
 		with ui.expander(f"📋 Tüm Faturalar Toplu Özet Tablosu ({len(purchases)} fatura)", expanded=False):
@@ -13529,10 +13663,13 @@ def open_saved_invoices_dialog(ctx_api: dict[str, Any], sel_ym: str, app_cfg: di
 			}
 			sel_del_p = ui.selectbox("Silinecek Fatura", list(p_opts.keys()), key="caf_del_p_sel")
 			if ui.button("Seçili Faturayı Sil", key="caf_del_p_btn", type="secondary"):
-				delete_purchase_by_id(connect_db_fn, p_opts[sel_del_p])
-				ui.session_state["caf_inv_loaded_sig"] = None
-				ui.success("Fatura ve bağlı ürün kalemleri silindi.")
-				ui.rerun()
+				try:
+					delete_purchase_by_id(connect_db_fn, p_opts[sel_del_p])
+					ui.session_state["caf_inv_loaded_sig"] = None
+					ui.success("Fatura ve bağlı ürün kalemleri silindi.")
+					ui.rerun()
+				except ValueError as exc:
+					ui.warning(str(exc))
 
 
 def _render_tab_diners_and_cash(ctx_api: dict[str, Any], sel_ym: str, app_cfg: dict[str, str]) -> None:
@@ -13544,6 +13681,35 @@ def _render_tab_diners_and_cash(ctx_api: dict[str, Any], sel_ym: str, app_cfg: d
 	cash = get_cash_summary_and_diner_balances(connect_db_fn, sel_ym)
 	policy = parse_fee_collection_policy(app_cfg)
 	def_meals_cnt = parse_service_schedule_from_cfg(app_cfg)["meals_per_day"]
+	period_lock = get_cafeteria_period_lock(connect_db_fn, sel_ym)
+	manager_lbl = str(app_cfg.get("principal_name") or app_cfg.get("nurse_name") or "Okul Yönetimi").strip()
+
+	lk_c1, lk_c2 = ui.columns([3.4, 1.2], vertical_alignment="center")
+	with lk_c1:
+		if period_lock:
+			ui.markdown(
+				f"<div style='background:var(--card-bg);border:1px solid var(--line);border-left:4px solid #f59e0b;border-radius:10px;padding:8px 12px;font-size:13px;color:var(--text-main);'>"
+				f"🔒 <b>{_fmt_ym(sel_ym)} Dönemi Kilitli</b> — Kapatıldı: {html.escape(str(period_lock.get('locked_at') or ''))} · "
+				f"Yetkili: <b>{html.escape(str(period_lock.get('locked_by') or manager_lbl))}</b>. Bu döneme ait fatura, ücret ve kasa kayıtları korunmaktadır.</div>",
+				unsafe_allow_html=True,
+			)
+		else:
+			ui.markdown(
+				f"<div style='background:var(--card-bg);border:1px solid var(--line);border-left:4px solid var(--teal);border-radius:10px;padding:8px 12px;font-size:13px;color:var(--text-muted);'>"
+				f"🔓 <b>{_fmt_ym(sel_ym)} Dönemi Açık</b> — Ay sonu kasa teslimi tamamlandığında dönemi sağdaki butonla kilitleyebilirsiniz.</div>",
+				unsafe_allow_html=True,
+			)
+	with lk_c2:
+		if period_lock:
+			if ui.button("🔓 Dönem Kilidini Aç", key=f"caf_btn_unlock_period_{sel_ym}", type="secondary", use_container_width=True):
+				set_cafeteria_period_lock(connect_db_fn, sel_ym, False, locked_by=manager_lbl)
+				ui.toast(f"🔓 {_fmt_ym(sel_ym)} dönem kilidi açıldı.")
+				ui.rerun()
+		else:
+			if ui.button("🔒 Dönemi Kapat / Kilitle", key=f"caf_btn_lock_period_{sel_ym}", type="secondary", use_container_width=True):
+				set_cafeteria_period_lock(connect_db_fn, sel_ym, True, locked_by=manager_lbl)
+				ui.toast(f"🔒 {_fmt_ym(sel_ym)} dönemi kilitlendi.")
+				ui.rerun()
 
 	# Üst Kasa & Tahakkuk KPI Kartları
 	c1, c2, c3, c4, c5 = ui.columns(5)
@@ -13769,16 +13935,19 @@ def _render_tab_diners_and_cash(ctx_api: dict[str, Any], sel_ym: str, app_cfg: d
 								"amount": float(r["Dağıtılacak Tutar (₺)"] or 0),
 								"notes": str(r.get("Not") or ""),
 							})
-						ids_new = record_bulk_sibling_payments(
-							connect_db_fn,
-							tx_date=b_dt.isoformat(),
-							delivered_by_name=b_deliv,
-							allocations=alloc_rows,
-							payment_method=b_meth,
-							year_month=sel_ym,
-						)
-						ui.success(f"✅ {len(ids_new)} kişi için toplu tahsilat kaydedildi.")
-						ui.rerun()
+						try:
+							ids_new = record_bulk_sibling_payments(
+								connect_db_fn,
+								tx_date=b_dt.isoformat(),
+								delivered_by_name=b_deliv,
+								allocations=alloc_rows,
+								payment_method=b_meth,
+								year_month=sel_ym,
+							)
+							ui.success(f"✅ {len(ids_new)} kişi için toplu tahsilat kaydedildi.")
+							ui.rerun()
+						except ValueError as exc:
+							ui.warning(str(exc))
 
 		if is_on and all_candidates:
 			with ui.expander("🤖 Gemini AI ile Toplu Ödeme Mesajı / Listesi Oku (Önizlemeli)"):
@@ -13904,9 +14073,12 @@ def _render_tab_diners_and_cash(ctx_api: dict[str, Any], sel_ym: str, app_cfg: d
 					tx_opts = {f"#{int(t['id'])} — {t['tx_date']} · {float(t['amount']):,.2f} ₺ ({t.get('for_person_name') or ''})": int(t["id"]) for t in txs}
 					s_tx = ui.selectbox("Silinecek Kasa Kaydı", list(tx_opts.keys()), key="caf_del_tx_sel")
 					if ui.button("Kasa Kaydını Sil", key="caf_del_tx_btn"):
-						delete_cash_transaction(connect_db_fn, tx_opts[s_tx])
-						ui.success("Kasa kaydı silindi.")
-						ui.rerun()
+						try:
+							delete_cash_transaction(connect_db_fn, tx_opts[s_tx])
+							ui.success("Kasa kaydı silindi.")
+							ui.rerun()
+						except ValueError as exc:
+							ui.warning(str(exc))
 		else:
 			ui.caption("Bu dönem için henüz tahsilat veya teslim kaydı yok.")
 
@@ -14022,25 +14194,31 @@ def _render_tab_diners_and_cash(ctx_api: dict[str, Any], sel_ym: str, app_cfg: d
 		with fc5:
 			ui.markdown("<div style='height:18px'></div>", unsafe_allow_html=True)
 			if ui.button("🧮 Ücretleri Hesapla", type="primary", use_container_width=True, key="caf_btn_calc_fees"):
-				n_f = generate_or_refresh_monthly_fees(
-					connect_db_fn,
-					sel_ym,
-					student_meal_price=float(stu_price),
-					staff_meal_price=float(stf_price),
-					guest_meal_price=float(gst_price),
-					workdays_override=int(wd_override),
-				)
-				ui.success(f"✅ {n_f} kişi için {int(wd_override)} iş günü üzerinden {_fmt_ym(sel_ym)} ücretleri hesaplandı.")
-				ui.rerun()
+				try:
+					n_f = generate_or_refresh_monthly_fees(
+						connect_db_fn,
+						sel_ym,
+						student_meal_price=float(stu_price),
+						staff_meal_price=float(stf_price),
+						guest_meal_price=float(gst_price),
+						workdays_override=int(wd_override),
+					)
+					ui.success(f"✅ {n_f} kişi için {int(wd_override)} iş günü üzerinden {_fmt_ym(sel_ym)} ücretleri hesaplandı.")
+					ui.rerun()
+				except ValueError as exc:
+					ui.warning(str(exc))
 		with fc6:
 			ui.markdown("<div style='height:18px'></div>", unsafe_allow_html=True)
 			if ui.button("📲 Önceki Aydan Devir", type="secondary", use_container_width=True, key="caf_btn_carry_fwd", disabled=not bool(cash["balances"])):
-				yy_f, mm_f = int(sel_ym[:4]), int(sel_ym[5:7])
-				py_f, pm_f = (yy_f - 1, 12) if mm_f == 1 else (yy_f, mm_f - 1)
-				prev_ym_s = f"{py_f:04d}-{pm_f:02d}"
-				cf_n = carry_forward_unpaid_balances(connect_db_fn, prev_ym_s, sel_ym)
-				ui.success(f"✅ {_fmt_ym(prev_ym_s)} döneminden {cf_n} kişinin kalan bakiyesi devredildi.")
-				ui.rerun()
+				try:
+					yy_f, mm_f = int(sel_ym[:4]), int(sel_ym[5:7])
+					py_f, pm_f = (yy_f - 1, 12) if mm_f == 1 else (yy_f, mm_f - 1)
+					prev_ym_s = f"{py_f:04d}-{pm_f:02d}"
+					cf_n = carry_forward_unpaid_balances(connect_db_fn, prev_ym_s, sel_ym)
+					ui.success(f"✅ {_fmt_ym(prev_ym_s)} döneminden {cf_n} kişinin kalan bakiyesi devredildi.")
+					ui.rerun()
+				except ValueError as exc:
+					ui.warning(str(exc))
 
 		if cash["balances"]:
 			df_bal = pd.DataFrame([
@@ -14085,18 +14263,21 @@ def _render_tab_diners_and_cash(ctx_api: dict[str, Any], sel_ym: str, app_cfg: d
 				},
 			)
 			if ui.button("💾 Gün / Devir / Ücret Düzeltmelerini Kaydet", type="secondary", use_container_width=True, key="caf_btn_save_fee_edits"):
-				for _, r_f in ed_bal.iterrows():
-					update_monthly_fee_row(
-						connect_db_fn,
-						int(r_f["fee_id"]),
-						planned_days=int(r_f["Planlı Gün"]),
-						meals_per_day=int(r_f["Günlük Öğün"]),
-						unit_meal_price=float(r_f["Öğün (₺)"]),
-						discount_or_adjustment=float(r_f["İndirim (₺)"]),
-						carry_forward_debt=float(r_f["Devreden (₺)"]),
-					)
-				ui.success("✅ Kişi bazlı katılım günü, devir ve ücret düzeltmeleri güncellendi.")
-				ui.rerun()
+				try:
+					for _, r_f in ed_bal.iterrows():
+						update_monthly_fee_row(
+							connect_db_fn,
+							int(r_f["fee_id"]),
+							planned_days=int(r_f["Planlı Gün"]),
+							meals_per_day=int(r_f["Günlük Öğün"]),
+							unit_meal_price=float(r_f["Öğün (₺)"]),
+							discount_or_adjustment=float(r_f["İndirim (₺)"]),
+							carry_forward_debt=float(r_f["Devreden (₺)"]),
+						)
+					ui.success("✅ Kişi bazlı katılım günü, devir ve ücret düzeltmeleri güncellendi.")
+					ui.rerun()
+				except ValueError as exc:
+					ui.warning(str(exc))
 		else:
 			ui.info(f"{_fmt_ym(sel_ym)} için henüz aylık aidat oluşturulmamış. '🧑‍🎓 Yemek Yiyenler & Aboneler' sekmesinden kişi ekleyin veya doğrudan '🧮 Ücretleri Hesapla' butonuna basın.")
 

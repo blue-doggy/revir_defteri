@@ -143,7 +143,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.67.0"
+_DEFAULT_APP_VERSION = "1.68.0"
 
 CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
 
@@ -2971,6 +2971,7 @@ _YEAR_FRESH_TABLES: tuple[str, ...] = (
 	"dorm_residents",
 	"dorm_hygiene_support_stock",
 	"cafeteria_cash_ledger",
+	"cafeteria_period_locks",
 	"cafeteria_monthly_fees",
 	"cafeteria_purchase_items",
 	"cafeteria_purchases",
@@ -16902,6 +16903,58 @@ def compile_person_clinical_facts(person_id: int) -> str:
 	return "\n".join(facts) if facts else "Henüz doğrulanmış sağlık profili, ölçüm veya revir kaydı bulunmuyor."
 
 
+_AUTO_CLINICAL_FACT_PREFIXES: tuple[str, ...] = (
+	"henüz doğrulanmış sağlık profili",
+	"sağlık profili",
+	"alerji:",
+	"alerjiler:",
+	"kronik durum",
+	"kronik hastalık",
+	"düzenli ilaç",
+	"kan grubu:",
+	"acil not",
+	"görme / gözlük",
+	"işitme:",
+	"saç / hijyen",
+	"özel gereksinim",
+	"engellilik",
+	"tıbbi cihaz",
+	"yutma / diyet",
+	"antropometrik ölçüm (",
+	"son ölçümler (",
+	"vital bulgular (",
+	"tahlil (",
+	"revir ziyareti (",
+)
+
+
+def sanitize_nanda_facts_for_template(raw_facts: str, compiled_facts: str = "") -> str:
+	"""NANDA-I bakım planını şablona dönüştürürken öğrenciye özgü kişisel klinik geçmiş satırlarını temizler."""
+	txt = str(raw_facts or "").strip()
+	if not txt:
+		return ""
+	for marker in ("[Klinik Protokol Olgusu]:", "[Şablon Klinik Olgusu]:"):
+		if marker in txt:
+			txt = txt.split(marker, 1)[1].strip()
+			break
+	comp = str(compiled_facts or "").strip()
+	if comp and txt.startswith(comp):
+		txt = txt[len(comp):].strip()
+	comp_lines = {ln.strip() for ln in comp.splitlines() if ln.strip()}
+	kept_lines: list[str] = []
+	for line in txt.splitlines():
+		s = line.strip()
+		if not s:
+			continue
+		if s in comp_lines:
+			continue
+		low = s.replace("İ", "i").replace("I", "ı").lower()
+		if any(low.startswith(pfx) for pfx in _AUTO_CLINICAL_FACT_PREFIXES):
+			continue
+		kept_lines.append(s)
+	return "\n".join(kept_lines).strip()
+
+
 def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 	app_cfg = get_app_settings()
 	default_nurse = app_cfg.get("nurse_name", "Okul Revir Sorumlusu")
@@ -16910,6 +16963,7 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 	# Session state keys for this person
 	k_diag = f"{prefix}_diag_{person_id}"
 	k_facts = f"{prefix}_facts_{person_id}"
+	k_facts_auto = f"{prefix}_facts_last_auto_{person_id}"
 	k_goals = f"{prefix}_goals_{person_id}"
 	k_interv = f"{prefix}_interv_{person_id}"
 	k_mon = f"{prefix}_mon_{person_id}"
@@ -16917,11 +16971,19 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 	k_rev = f"{prefix}_rev_{person_id}"
 	k_stat = f"{prefix}_stat_{person_id}"
 
-	# Initialize defaults in session state if not set
+	# Initialize defaults & auto-refresh stale unmodified clinical facts when profile/measurements update
 	if k_diag not in ui.session_state:
 		ui.session_state[k_diag] = ""
-	if k_facts not in ui.session_state:
+	prev_auto_facts = ui.session_state.get(k_facts_auto)
+	cur_facts_val = ui.session_state.get(k_facts)
+	if (
+		k_facts not in ui.session_state
+		or not str(cur_facts_val or "").strip()
+		or cur_facts_val == prev_auto_facts
+		or str(cur_facts_val).strip() == "Henüz doğrulanmış sağlık profili, ölçüm veya revir kaydı bulunmuyor."
+	):
 		ui.session_state[k_facts] = compiled_facts
+	ui.session_state[k_facts_auto] = compiled_facts
 	if k_goals not in ui.session_state:
 		ui.session_state[k_goals] = ""
 	if k_interv not in ui.session_state:
@@ -17235,7 +17297,10 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 						schema_fields=[],
 						default_values={
 							"diagnosis": cur_diag_v,
-							"observed_facts": str(ui.session_state.get(k_facts) or "").strip(),
+							"observed_facts": sanitize_nanda_facts_for_template(
+								str(ui.session_state.get(k_facts) or ""),
+								compiled_facts,
+							),
 							"goals": str(ui.session_state.get(k_goals) or "").strip(),
 							"interventions": str(ui.session_state.get(k_interv) or "").strip(),
 							"monitoring": str(ui.session_state.get(k_mon) or "").strip(),
@@ -17313,7 +17378,10 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 							schema_fields=[],
 							default_values={
 								"diagnosis": str(p["nursing_diagnosis"] or ""),
-								"observed_facts": str(p["observed_facts"] or ""),
+								"observed_facts": sanitize_nanda_facts_for_template(
+									str(p["observed_facts"] or ""),
+									compiled_facts,
+								),
 								"goals": str(p["goals"] or ""),
 								"interventions": str(p["interventions"] or ""),
 								"monitoring": str(p["monitoring"] or ""),
@@ -17357,6 +17425,20 @@ def render_care_plan_mode_hub(person_id: int, prefix: str = "cp") -> None:
 	default_nurse = app_cfg.get("nurse_name", "Okul Revir Sorumlusu")
 	mode_key = f"{prefix}_care_mode_{person_id}"
 	tbase = f"{prefix}_tplm_{person_id}"
+	obase = f"{prefix}_omh_{person_id}"
+	last_pid_key = f"{prefix}_care_hub_active_pid"
+	last_mode_key = f"{prefix}_care_hub_last_mode_{person_id}"
+
+	# Başka bir öğrenciye geçildiğinde önceki öğrencinin açık düzenleme kilitlerini temizle
+	prev_hub_pid = ui.session_state.get(last_pid_key)
+	if prev_hub_pid is not None and prev_hub_pid != person_id:
+		old_ob = f"{prefix}_omh_{prev_hub_pid}"
+		old_tb = f"{prefix}_tplm_{prev_hub_pid}"
+		ui.session_state.pop(f"{old_ob}_edit_id", None)
+		ui.session_state.pop(f"{old_tb}_rec_edit_id", None)
+		ocare._reset_template_builder_state(old_tb)
+	ui.session_state[last_pid_key] = person_id
+
 	if mode_key not in ui.session_state:
 		ui.session_state[mode_key] = ocare.CARE_PLAN_MODE_OPTIONS[0]
 
@@ -17373,14 +17455,30 @@ def render_care_plan_mode_hub(person_id: int, prefix: str = "cp") -> None:
 		with tb_c2:
 			if ui.button("➕ Yeni Şablon Oluştur", key=f"{prefix}_tb_new_tpl_{person_id}", use_container_width=True):
 				ocare._reset_template_builder_state(tbase)
+				ui.session_state.pop(f"{obase}_edit_id", None)
+				ui.session_state.pop(f"{tbase}_rec_edit_id", None)
 				ui.session_state[f"{tbase}_focus"] = "build"
 				ui.session_state[mode_key] = "⭐ Şablonlarım"
+				ui.session_state[last_mode_key] = "⭐ Şablonlarım"
 				ui.rerun(scope="fragment")
 		with tb_c3:
 			if ui.button("📋 Şablon Kullan", key=f"{prefix}_tb_use_tpl_{person_id}", use_container_width=True):
+				ui.session_state.pop(f"{obase}_edit_id", None)
+				ui.session_state.pop(f"{tbase}_rec_edit_id", None)
 				ui.session_state[f"{tbase}_focus"] = "use"
 				ui.session_state[mode_key] = "⭐ Şablonlarım"
+				ui.session_state[last_mode_key] = "⭐ Şablonlarım"
 				ui.rerun(scope="fragment")
+
+	# Sekme değiştiğinde terk edilen sekmedeki yarım kalan düzenleme kilidini sıfırla
+	prev_mode_val = ui.session_state.get(last_mode_key)
+	if prev_mode_val is not None and prev_mode_val != selected_mode:
+		if prev_mode_val == "🌐 Omaha Sistemi":
+			ui.session_state.pop(f"{obase}_edit_id", None)
+		elif prev_mode_val == "⭐ Şablonlarım":
+			ui.session_state.pop(f"{tbase}_rec_edit_id", None)
+			ocare._reset_template_builder_state(tbase)
+	ui.session_state[last_mode_key] = selected_mode
 
 	def _omaha_ai_bundle(pid: int) -> dict[str, Any]:
 		ai_on, ai_key, ai_model = _get_active_gemini_config()
