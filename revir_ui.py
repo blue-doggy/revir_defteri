@@ -1242,6 +1242,58 @@ def build_clinical_support_notice_html(key: str, *, sidebar_compact: bool = Fals
 	)
 
 
+_SAFE_STYLER_PROPS: frozenset[str] = frozenset({
+	"background-color",
+	"background",
+	"color",
+	"font-weight",
+	"font-style",
+	"text-decoration",
+	"text-align",
+})
+
+
+def _extract_styler_cell_meta(styler_ctx: dict[tuple[int, int], list[tuple[str, str]]] | None, r_pos: int, col_pos: int | None) -> tuple[str, str]:
+	"""Pandas Styler hücresinden güvenli CSS satır-içi stilini ve tema uyumlu semantik sınıfını çıkarır."""
+	if not styler_ctx or col_pos is None:
+		return ("", "")
+	pairs = styler_ctx.get((r_pos, col_pos))
+	if not pairs:
+		return ("", "")
+	css_items: list[str] = []
+	sem_classes: list[str] = []
+	for raw_prop, raw_val in pairs:
+		prop = str(raw_prop or "").strip().lower()
+		val = str(raw_val or "").strip().rstrip(";").strip()
+		if prop not in _SAFE_STYLER_PROPS or not val:
+			continue
+		val_low = val.lower()
+		if any(bad in val_low for bad in ("url(", "expression(", "javascript:", "<", ">", '"', "'")):
+			continue
+		css_items.append(f"{prop}:{val}")
+		if prop in ("background-color", "background"):
+			if val_low in ("#fee2e2", "#fef2f2"):
+				sem_classes.append("revir-styler-alert")
+			elif val_low in ("#ecfdf5", "#dcfce7", "#f0fdf4"):
+				sem_classes.append("revir-styler-ok")
+			elif val_low in ("#fef3c7", "#fffbeb"):
+				sem_classes.append("revir-styler-warn")
+		elif prop == "font-style" and "italic" in val_low:
+			sem_classes.append("revir-styler-muted")
+	style_attr = f' style="{html_lib.escape(";".join(css_items), quote=True)}"' if css_items else ""
+	return (" ".join(dict.fromkeys(sem_classes)), style_attr)
+
+
+def _table_outer_width_attrs(width: Any, use_container_width: bool) -> tuple[str, str]:
+	if isinstance(width, (int, float)) and not isinstance(width, bool) and int(width) > 0:
+		return ("", f' style="width:{int(width)}px;max-width:100%;"')
+	if use_container_width or str(width or "").strip().lower() == "stretch":
+		return (" revir-w-full", "")
+	if str(width or "").strip().lower() == "content":
+		return ("", ' style="width:fit-content;max-width:100%;"')
+	return ("", "")
+
+
 def _format_df_cell(val: Any, col_cfg: _ColumnConfig | None) -> str:
 	if val is None:
 		return ""
@@ -2544,8 +2596,17 @@ class _UIContainer:
 			with self:
 				return _root.dataframe(data, width=width, height=height, use_container_width=use_container_width, hide_index=hide_index, column_order=column_order, column_config=column_config, key=key, on_select=on_select, selection_mode=selection_mode, sticky_cols=sticky_cols)
 		ctx = _get_ctx()
+		styler_ctx: dict[tuple[int, int], list[tuple[str, str]]] | None = None
 		if hasattr(data, "data") and isinstance(data.data, pd.DataFrame):
 			df = data.data
+			try:
+				if hasattr(data, "_compute"):
+					data._compute()
+				raw_sctx = getattr(data, "ctx", None)
+				if raw_sctx:
+					styler_ctx = dict(raw_sctx)
+			except Exception:
+				styler_ctx = None
 		elif isinstance(data, pd.DataFrame):
 			df = data
 		elif isinstance(data, pd.Series):
@@ -2559,6 +2620,7 @@ class _UIContainer:
 		cfg_map = column_config or {}
 		all_cols = list(column_order) if column_order else list(df.columns)
 		visible_cols = [c for c in all_cols if c in df.columns and not (c in cfg_map and cfg_map[c] is None)]
+		df_col_pos_map = {col_nm: idx for idx, col_nm in enumerate(df.columns)}
 		show_idx = not bool(hide_index) if hide_index is not None else False
 		selectable = (on_select == "rerun")
 
@@ -2607,25 +2669,29 @@ class _UIContainer:
 				txt = _format_df_cell(val, cc if isinstance(cc, _ColumnConfig) else None)
 				is_dosya = str(c) in ("📂 Dosya", "Dosya", "📂")
 				st_td = f" revir-sticky-td revir-sticky-c{c_idx}" if c_idx < eff_sticky else ""
+				sem_cls, sty_attr = _extract_styler_cell_meta(styler_ctx, r_pos, df_col_pos_map.get(c))
+				extra_sem = f" {sem_cls}" if sem_cls else ""
 				if selectable:
 					safe_col = json.dumps(str(c))
 					click_attr = f" onclick='window.__revirDfSelect(\"{esc_key}\", {r_pos}, {html_lib.escape(safe_col, quote=True)})'"
-					cell_cls = ("revir-cell-clickable revir-cell-action" if is_dosya else "revir-cell-clickable") + st_td
+					cell_cls = ("revir-cell-clickable revir-cell-action" if is_dosya else "revir-cell-clickable") + st_td + extra_sem
 					if is_dosya:
-						tds.append(f'<td class="{cell_cls}"{click_attr}><span class="revir-dosya-pill">{html_lib.escape(txt or "📂 Aç")}</span></td>')
+						tds.append(f'<td class="{cell_cls}"{sty_attr}{click_attr}><span class="revir-dosya-pill">{html_lib.escape(txt or "📂 Aç")}</span></td>')
 					else:
-						tds.append(f'<td class="{cell_cls}"{click_attr}>{html_lib.escape(txt)}</td>')
+						tds.append(f'<td class="{cell_cls}"{sty_attr}{click_attr}>{html_lib.escape(txt)}</td>')
 				else:
-					cls_attr = f' class="{st_td.strip()}"' if st_td else ""
-					tds.append(f"<td{cls_attr}>{html_lib.escape(txt)}</td>")
+					merged_cls = (st_td + extra_sem).strip()
+					cls_attr = f' class="{merged_cls}"' if merged_cls else ""
+					tds.append(f"<td{cls_attr}{sty_attr}>{html_lib.escape(txt)}</td>")
 			row_parts.append(f'<tr class="{row_sel_cls}">{"".join(tds)}</tr>')
 
 		if not row_parts:
 			colspan = max(1, len(visible_cols) + (1 if show_idx else 0))
 			row_parts.append(f'<tr><td colspan="{colspan}" class="revir-empty-td">Kayıt bulunamadı.</td></tr>')
 
+		w_cls, w_sty = _table_outer_width_attrs(width, use_container_width)
 		ctx.emit(
-			f'<div class="revir-table-outer" data-tbl-key="{esc_key}" data-tbl-explicit="{1 if key is not None else 0}">'
+			f'<div class="revir-table-outer{w_cls}"{w_sty} data-tbl-key="{esc_key}" data-tbl-explicit="{1 if key is not None else 0}">'
 			f'<div class="revir-table-wrap" style="{h_style}">'
 			f'<table class="revir-table{" revir-table-selectable" if selectable else ""}">'
 			f'<thead><tr>{"".join(th_parts)}</tr></thead>'
@@ -2707,7 +2773,10 @@ class _UIContainer:
 						rec[c] = None
 				norm_added.append(rec)
 			add_df = pd.DataFrame(norm_added, columns=base_df.columns)
-			out_df = pd.concat([out_df, add_df], ignore_index=True)
+			if out_df.empty:
+				out_df = add_df.reset_index(drop=True)
+			else:
+				out_df = pd.concat([out_df, add_df], ignore_index=True)
 
 		# Görünür sütunları ve salt-okunur sütunları belirle
 		all_cols = list(column_order) if column_order else list(base_df.columns)
@@ -2835,9 +2904,10 @@ class _UIContainer:
 			f'onclick="window.__revirEditorAddRow(\'{esc_key}\')">➕ Yeni Satır Ekle</button></div>'
 			if is_dynamic else ""
 		)
+		ed_w_cls, ed_w_sty = _table_outer_width_attrs(width, use_container_width)
 		ctx.emit(
 			f'<div class="revir-editor-box" data-editor-key="{esc_key}">'
-			f'<div class="revir-table-outer" data-tbl-key="{esc_key}" data-tbl-explicit="{1 if is_keyed else 0}">'
+			f'<div class="revir-table-outer{ed_w_cls}"{ed_w_sty} data-tbl-key="{esc_key}" data-tbl-explicit="{1 if is_keyed else 0}">'
 			f'<div class="revir-table-wrap" style="{h_style}">'
 			f'<table class="revir-table revir-editor-table">'
 			f'<thead><tr>{"".join(th_parts)}</tr></thead>'
@@ -4173,6 +4243,12 @@ html, body {
 .revir-table-fixed-cols { table-layout: fixed; }
 .revir-table-fixed-cols th, .revir-table-fixed-cols td { overflow: hidden; text-overflow: ellipsis; }
 .revir-table-fixed-cols .revir-ed-input, .revir-table-fixed-cols .revir-ed-select { min-width: 0; }
+@media (prefers-color-scheme: dark) {
+	.revir-table td.revir-styler-alert { background-color: rgba(239, 68, 68, 0.22) !important; color: #fca5a5 !important; }
+	.revir-table td.revir-styler-ok { background-color: rgba(16, 185, 129, 0.18) !important; color: #86efac !important; }
+	.revir-table td.revir-styler-warn { background-color: rgba(245, 158, 11, 0.20) !important; color: #fcd34d !important; }
+	.revir-table td.revir-styler-muted { color: var(--text-muted) !important; }
+}
 .revir-table th, .revir-table td, .revir-md-table th, .revir-md-table td { box-sizing: border-box; }
 .revir-table thead th, .revir-md-table thead th {
 	position: sticky; top: 0; z-index: 3;
@@ -4566,7 +4642,20 @@ body.revir-busy .revir-btn { cursor: progress; }
 	position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 99999;
 	background: #0f172a; color: #ffffff; padding: 10px 18px; border-radius: 10px;
 	font-size: 13.5px; font-weight: 600; box-shadow: 0 10px 28px rgba(0,0,0,0.28);
-	display: none; cursor: pointer; border-left: 4px solid var(--teal);
+	display: none; align-items: center; gap: 10px; max-width: min(92vw, 760px);
+	cursor: pointer; border-left: 4px solid var(--teal);
+}
+#revir-toast .revir-toast-msg {
+	overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+#revir-toast .revir-toast-act {
+	background: rgba(20, 184, 166, 0.22); color: #5eead4;
+	border: 1px solid rgba(94, 234, 212, 0.45); border-radius: 7px;
+	padding: 4px 10px; font-family: inherit; font-size: 12.5px; font-weight: 700;
+	cursor: pointer; flex-shrink: 0; white-space: nowrap; transition: all 0.14s ease;
+}
+#revir-toast .revir-toast-act:hover {
+	background: rgba(20, 184, 166, 0.38); color: #ffffff; border-color: #5eead4;
 }
 #revir-toast.toast-err { border-left-color: #ef4444; background: #7f1d1d; }
 #revir-toast.toast-warn { border-left-color: #f59e0b; background: #78350f; }
@@ -5425,17 +5514,38 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 		return String(pg || "").toLocaleLowerCase("tr-TR").indexOf("takvim") !== -1;
 	}
 
-	function showToast(msg, kind) {
+	function showToast(msg, kind, opts) {
 		var el = document.getElementById("revir-toast");
 		if (!el) return;
-		el.textContent = msg;
+		opts = opts || {};
+		el.innerHTML = "";
+		if (opts.actionLabel && typeof opts.onAction === "function") {
+			var sp = document.createElement("span");
+			sp.className = "revir-toast-msg";
+			sp.textContent = String(msg || "");
+			sp.title = String(msg || "");
+			var btn = document.createElement("button");
+			btn.type = "button";
+			btn.className = "revir-toast-act";
+			btn.textContent = String(opts.actionLabel);
+			btn.onclick = function(ev) {
+				if (ev) ev.stopPropagation();
+				try { opts.onAction(); } catch (_e) {}
+				el.style.display = "none";
+			};
+			el.appendChild(sp);
+			el.appendChild(btn);
+		} else {
+			el.textContent = msg;
+		}
 		el.classList.remove("toast-err", "toast-warn");
 		var k = kind || (String(msg).indexOf("❌") !== -1 ? "err" : (String(msg).indexOf("⚠️") !== -1 ? "warn" : ""));
 		if (k === "err") el.classList.add("toast-err");
 		else if (k === "warn") el.classList.add("toast-warn");
-		el.style.display = "block";
+		el.style.display = "flex";
 		clearTimeout(el.__t);
-		el.__t = setTimeout(function() { el.style.display = "none"; }, 3600);
+		var dur = parseInt(opts.durationMs || (opts.actionLabel ? 7500 : 3600), 10);
+		el.__t = setTimeout(function() { el.style.display = "none"; }, dur);
 	}
 	window.__revirShowToast = showToast;
 
@@ -6619,8 +6729,21 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 		showToast("⏳ Dosya hazırlanıyor: " + (fileName || "rapor"));
 		if (window.pywebview && window.pywebview.api && window.pywebview.api.save_download) {
 			window.pywebview.api.save_download(token, fileName).then(function(res) {
-				if (res && res.saved) showToast("✅ Kaydedildi: " + res.path);
-				else if (res && res.error) showToast("❌ İndirme hatası: " + res.error, "err");
+				if (res && res.saved) {
+					if (res.path && window.pywebview.api.reveal_saved_file) {
+						showToast("✅ Kaydedildi: " + res.path, "", {
+							actionLabel: "📂 Klasörde Göster",
+							durationMs: 7500,
+							onAction: function() {
+								window.pywebview.api.reveal_saved_file(res.path);
+							}
+						});
+					} else {
+						showToast("✅ Kaydedildi: " + res.path);
+					}
+				} else if (res && res.error) {
+					showToast("❌ İndirme hatası: " + res.error, "err");
+				}
 			}).catch(function() {
 				fallbackDownload(token, fileName);
 			});

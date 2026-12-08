@@ -2024,7 +2024,7 @@ def _render_tab_monthly_menu(
 			f"</div></div>",
 			unsafe_allow_html=True,
 		)
-		ui.dataframe(plan_df, width="stretch", hide_index=True)
+		ui.dataframe(plan_df, use_container_width=True, hide_index=True)
 
 
 # ==============================================================================
@@ -2182,7 +2182,7 @@ def _render_tab_logs_and_trends(
 		except Exception:
 			pass
 
-	ui.dataframe(disp_df, width="stretch", hide_index=True)
+	ui.dataframe(disp_df, use_container_width=True, hide_index=True)
 
 
 # ==============================================================================

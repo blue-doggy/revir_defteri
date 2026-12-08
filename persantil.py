@@ -143,7 +143,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.66.1"
+_DEFAULT_APP_VERSION = "1.67.0"
 
 CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
 
@@ -536,6 +536,10 @@ def build_app_css(font_css: str, font_url: str, base_fsize: str, pad_top: str, t
 	.revir-alert-warning { background: #451a03 !important; color: #fcd34d !important; border-color: #92400e !important; }
 	.revir-alert-error { background: #450a0a !important; color: #fca5a5 !important; border-color: #991b1b !important; }
 	.revir-table thead th { background: #0f172a !important; color: #f8fafc !important; }
+	.revir-table td.revir-styler-alert { background-color: rgba(239, 68, 68, 0.22) !important; color: #fca5a5 !important; }
+	.revir-table td.revir-styler-ok { background-color: rgba(16, 185, 129, 0.18) !important; color: #86efac !important; }
+	.revir-table td.revir-styler-warn { background-color: rgba(245, 158, 11, 0.20) !important; color: #fcd34d !important; }
+	.revir-table td.revir-styler-muted { color: var(--text-muted) !important; }
 	.revir-modal-card { background: var(--card-bg) !important; color: var(--text-main) !important; border-color: var(--line) !important; }
 	.revir-topbar { background: #0f172a !important; border-bottom-color: var(--line) !important; }
 	.revir-op-row { background: var(--card-bg) !important; border-color: var(--line) !important; color: var(--text-main) !important; }
@@ -11814,7 +11818,7 @@ def render_person_data_file_editor(person_id: int, section_key: str = "overview"
 		edited_v = ui.data_editor(
 			v_df,
 			num_rows="dynamic",
-			width="stretch",
+			use_container_width=True,
 			hide_index=True,
 			key=f"pfile_v_ed_{section_key}_{person_id}",
 			column_config={
@@ -11848,7 +11852,7 @@ def render_person_data_file_editor(person_id: int, section_key: str = "overview"
 		edited_m = ui.data_editor(
 			m_df,
 			num_rows="dynamic",
-			width="stretch",
+			use_container_width=True,
 			hide_index=True,
 			key=f"pfile_m_ed_{section_key}_{person_id}",
 			column_config={
@@ -11877,7 +11881,7 @@ def render_person_data_file_editor(person_id: int, section_key: str = "overview"
 		edited_vr = ui.data_editor(
 			vr_df,
 			num_rows="dynamic",
-			width="stretch",
+			use_container_width=True,
 			hide_index=True,
 			key=f"pfile_vr_ed_{section_key}_{person_id}",
 			column_config={
@@ -12056,7 +12060,7 @@ def _render_dossier_tab_overview(person: sqlite3.Row, person_id: int, hp: sqlite
 		ui.markdown("##### 🧪 Son Tahlil & Laboratuvar Bulguları")
 		if recent_labs:
 			lab_rows = [{"Tarih": lr["report_date"], "Test": lr["test_name"], "Sonuç": f"{lr['value']} {lr['unit'] or ''}", "Referans": f"{lr['ref_low'] or '—'} - {lr['ref_high'] or '—'}", "Uyarı": lr["lab_flag"] or "Normal"} for lr in recent_labs]
-			ui.dataframe(pd.DataFrame(lab_rows), width="stretch", hide_index=True)
+			ui.dataframe(pd.DataFrame(lab_rows), use_container_width=True, hide_index=True)
 		else:
 			ui.caption("Kayıtlı tahlil veya laboratuvar sonucu bulunmuyor.")
 
@@ -12707,10 +12711,7 @@ def _render_dossier_tab_overview(person: sqlite3.Row, person_id: int, hp: sqlite
 					)
 					ui.session_state[active_box_key] = None
 					ui.success("Özel gereksinim, tıbbi cihaz ve yutma güvenliği bilgileri güncellendi.")
-					try:
-						ui.rerun(scope="fragment")
-					except Exception:
-						ui.rerun(scope="fragment")
+					ui.rerun(scope="fragment")
 		else:
 			sn_c1, sn_c2 = ui.columns(2)
 			with sn_c1:
@@ -12841,7 +12842,7 @@ def _render_dossier_tab_visits(person: sqlite3.Row, person_id: int) -> None:
 	if visits_df.empty:
 		ui.info("Bu kişi için henüz kayıtlı revir ziyareti bulunmuyor.")
 	else:
-		ui.dataframe(visits_df.drop(columns=["id"], errors="ignore"), width="stretch", hide_index=True)
+		ui.dataframe(visits_df.drop(columns=["id"], errors="ignore"), use_container_width=True, hide_index=True)
 		visit_opts = {f"{r['Tarih']} {r['Saat']} - {r['Başvuru']} (#{r['id']})": int(r["id"]) for _, r in visits_df.iterrows()}
 		act_c1, act_c2, act_c3 = ui.columns([2.6, 1.1, 1.1], vertical_alignment="bottom")
 		with act_c1:
@@ -16430,7 +16431,7 @@ def _render_dossier_tab_measurements(person: sqlite3.Row, person_id: int) -> Non
 	)
 	edited_clinical_df = ui.data_editor(
 		clinical_summary_df,
-		width="stretch",
+		use_container_width=True,
 		hide_index=True,
 		column_config=get_clinical_growth_column_config(),
 		disabled=["Antropometrik Parametre", "50. Persentil (Medyan)", "Normal Referans Bandı (-2 ile +2 SDS)", "Z-Skoru (SDS)", "Persentil (%)", "Persentil Dilimi", "Klinik Değerlendirme"],
@@ -16525,7 +16526,7 @@ def _render_dossier_tab_measurements(person: sqlite3.Row, person_id: int) -> Non
 	if not can_eval_age:
 		disp_cols = [c for c in disp_cols if "_Z" not in c and "Persantil" not in c and c != "Gelisim_Degerlendirmesi"]
 	disp_hist = enriched_records[[c for c in disp_cols if c in enriched_records.columns]].copy()
-	ui.dataframe(disp_hist.drop(columns=["id"], errors="ignore"), width="stretch", hide_index=True)
+	ui.dataframe(disp_hist.drop(columns=["id"], errors="ignore"), use_container_width=True, hide_index=True)
 	del_m1, del_m2 = ui.columns([3, 1])
 	with del_m2:
 		m_opts = {f"{r['Tarih']} - Boy: {r['Boy_cm']} cm, Kilo: {r['Kilo_kg']} kg (#{r['id']})": int(r["id"]) for _, r in records.iterrows()}
@@ -16604,7 +16605,7 @@ def _render_dossier_tab_vitals(person: sqlite3.Row, person_id: int) -> None:
 	if vitals_df.empty:
 		ui.info("Bu kişi için kayıtlı vital bulgu bulunmuyor.")
 	else:
-		ui.dataframe(vitals_df.drop(columns=["id"]), width="stretch", hide_index=True)
+		ui.dataframe(vitals_df.drop(columns=["id"]), use_container_width=True, hide_index=True)
 		del_v1, del_v2 = ui.columns([3, 1])
 		with del_v2:
 			vr_opts = {f"{r['Tarih_Saat']} (#{r['id']})": int(r["id"]) for _, r in vitals_df.iterrows()}
@@ -16646,7 +16647,7 @@ def _render_dossier_tab_labs(person: sqlite3.Row, person_id: int) -> None:
 				]
 
 			lab_df = pd.DataFrame(parsed_tests)
-			edited_lab_df = ui.data_editor(lab_df, num_rows="dynamic", width="stretch", key=f"dossier_lab_edit_{person_id}")
+			edited_lab_df = ui.data_editor(lab_df, num_rows="dynamic", use_container_width=True, key=f"dossier_lab_edit_{person_id}")
 			render_clinical_support_notice("ai_ocr")
 			if ui.button("💾 Tahlil Sonuçlarını Bu Kişinin Dosyasına Kaydet", type="primary", key=f"dossier_save_lab_{person_id}"):
 				with connect_db() as connection:
@@ -16679,7 +16680,7 @@ def _render_dossier_tab_labs(person: sqlite3.Row, person_id: int) -> None:
 		lab_files = connection.execute("SELECT id, report_date, file_name, content, content_type FROM lab_reports WHERE student_id=? ORDER BY report_date DESC", (person_id,)).fetchall()
 
 	if not lab_history.empty:
-		ui.dataframe(lab_history, width="stretch", hide_index=True)
+		ui.dataframe(lab_history, use_container_width=True, hide_index=True)
 	else:
 		ui.info("Kayıtlı tahlil sonucu bulunmuyor.")
 
@@ -18019,10 +18020,7 @@ def _render_dossier_tab_seizures(person: sqlite3.Row, person_id: int, hp: sqlite
 					guardian_notified=f_sz_guard,
 				)
 				ui.success("Epilepsi nöbet kaydı güvenli biçimde eklendi.")
-				try:
-					ui.rerun(scope="fragment")
-				except Exception:
-					ui.rerun(scope="fragment")
+				ui.rerun(scope="fragment")
 
 	logs = get_student_seizure_logs(person_id)
 	safe_slug = _slugify_person_name(person["full_name"])
@@ -18072,7 +18070,7 @@ def _render_dossier_tab_seizures(person: sqlite3.Row, person_id: int, hp: sqlite
 		}
 		for lg in logs
 	])
-	ui.dataframe(df_logs, width="stretch", hide_index=True)
+	ui.dataframe(df_logs, use_container_width=True, hide_index=True)
 
 	with ui.expander("🗑️ Yanlış Girilen Nöbet Kaydını Sil"):
 		del_map = {
@@ -18083,10 +18081,7 @@ def _render_dossier_tab_seizures(person: sqlite3.Row, person_id: int, hp: sqlite
 		if ui.button("Seçili Nöbet Kaydını Sil", key=f"sz_del_btn_{person_id}", type="secondary"):
 			delete_seizure_log(del_map[sel_del_lbl])
 			ui.success("Seçili nöbet kaydı silindi.")
-			try:
-				ui.rerun(scope="fragment")
-			except Exception:
-				ui.rerun(scope="fragment")
+			ui.rerun(scope="fragment")
 
 
 def _render_dossier_tab_disability(person: sqlite3.Row, person_id: int, hp: sqlite3.Row | None) -> None:
@@ -19694,7 +19689,7 @@ def render_outbreak_and_isolation_panel() -> None:
 					}
 					for r in closed_iso
 				])
-				ui.dataframe(df_closed, width="stretch", hide_index=True)
+				ui.dataframe(df_closed, use_container_width=True, hide_index=True)
 
 
 @ui.dialog("✏️ Revir Başvuru Kaydını Düzenle", width="large", mode="drawer")
@@ -20479,7 +20474,7 @@ def open_class_manager_dialog() -> None:
 		ui.markdown("##### 📋 Kayıtlı Sınıflar ve Öğretmenler Listesi")
 		ui.dataframe(
 			cls_df.drop(columns=["id"], errors="ignore").rename(columns={"Sinif_Adi": "Sınıf / Şube", "Ogretmen_Adi": "Sınıf Öğretmeni", "Ogrenci_Sayisi": "Kayıtlı Öğrenci Sayısı"}),
-			width="stretch",
+			use_container_width=True,
 			hide_index=True,
 			height=230,
 		)
@@ -20971,7 +20966,7 @@ def render_students() -> None:
 		with top_title_col:
 			ui.markdown("## Öğrenci profilleri ve ortak sağlık özeti")
 		with top_btn_col:
-			if ui.button("➕ Yeni Kayıt", type="primary", key="btn_open_new_student_modal", use_container_width=True):
+			if ui.button("➕ Yeni Kayıt", type="primary", key="btn_open_new_student_modal_compact", use_container_width=True):
 				open_new_profile_dialog("Öğrenci")
 	if ui.session_state.get("profile_saved_toast"):
 		ui.success(ui.session_state.pop("profile_saved_toast"))
@@ -21116,7 +21111,7 @@ def render_students() -> None:
 		roster_seed = ui.session_state.get("roster_table_seed", 0)
 		table_event = ui.dataframe(
 			table_display_students,
-			width="stretch",
+			use_container_width=True,
 			height=tbl_h,
 			hide_index=True,
 			on_select="rerun",
@@ -21244,7 +21239,7 @@ def render_civilians() -> None:
 			civ_roster_seed = ui.session_state.get("civ_roster_table_seed", 0)
 			civ_table_event = ui.dataframe(
 				table_display_civilians,
-				width="stretch",
+				use_container_width=True,
 				hide_index=True,
 				on_select="rerun",
 				selection_mode=["single-row", "single-cell"],
@@ -22149,7 +22144,7 @@ def _render_unified_visit_workspace(person: sqlite3.Row) -> None:
 			if history.empty:
 				ui.info("Bu kişi için henüz revir başvurusu kaydı bulunmuyor.")
 			else:
-				ui.dataframe(history.drop(columns=["id"], errors="ignore"), width="stretch", hide_index=True, height=280)
+				ui.dataframe(history.drop(columns=["id"], errors="ignore"), use_container_width=True, hide_index=True, height=280)
 				v_doc_opts = {
 					f"{r['Tarih']} {r['Saat']} — {r['Başvuru']} (#{r['id']})": int(r["id"])
 					for _, r in history.iterrows()
@@ -24449,7 +24444,7 @@ def render_vital_tracking() -> None:
 									"Birim": assessment["unit"] if assessment else "",
 									"Kaynak": assessment["source"] if assessment else ""})
 			if assessments and is_section_visible("vital_trends"):
-				ui.dataframe(pd.DataFrame(assessments), width="stretch", hide_index=True)
+				ui.dataframe(pd.DataFrame(assessments), use_container_width=True, hide_index=True)
 				ui.caption("‘Sınıra yakın’ yalnızca referans aralığının %10'luk kenar bandını ifade eden bir tarama işaretidir; klinik eşik değildir.")
 				statuses = [row["Durum"] for row in assessments]
 				if any(status.startswith("Kaynakta kritik") for status in statuses):
@@ -24462,7 +24457,7 @@ def render_vital_tracking() -> None:
 				ui.markdown("### Ölçüm geçmişi")
 				ui.dataframe(
 					vitals.drop(columns=["id"]),
-					width="stretch",
+					use_container_width=True,
 					hide_index=True,
 					column_config={
 						"Buyuk_Tansiyon": ui.column_config.NumberColumn("Büyük Tansiyon (mmHg)", format="%.0f"),
@@ -24496,7 +24491,7 @@ def render_vital_tracking() -> None:
 				try:
 					preview = parse_vital_reference_pdf(reference_file)
 					ui.markdown("#### PDF'den çıkarılan aralıklar")
-					ui.dataframe(preview, width="stretch", hide_index=True)
+					ui.dataframe(preview, use_container_width=True, hide_index=True)
 					ui.caption("PDF metin satırları otomatik ayrıştırıldı. Yaş, ölçüm, birim ve kaynak dosyayla eşleştiğini doğrulamadan kaydetmeyin.")
 					render_clinical_support_notice("ai_ocr")
 				except Exception as error:
@@ -24565,7 +24560,7 @@ def render_vital_tracking() -> None:
 							ui.text(extracted[:12000])
 					draft = ui.session_state[session_key]
 					edited = ui.data_editor(
-						draft, num_rows="dynamic", width="stretch", key=f"lab_editor_{student['id']}",
+						draft, num_rows="dynamic", use_container_width=True, key=f"lab_editor_{student['id']}",
 						column_config={
 							"Test": ui.column_config.TextColumn("Test adı", required=True),
 							"Sonuç": ui.column_config.NumberColumn("Sonuç", format="%.4f"),
@@ -24621,7 +24616,7 @@ def render_vital_tracking() -> None:
 		if not lab_history.empty:
 			lab_history = assess_lab_history(lab_history)
 			ui.markdown("### Kayıtlı sonuçlar")
-			ui.dataframe(lab_history, width="stretch", hide_index=True)
+			ui.dataframe(lab_history, use_container_width=True, hide_index=True)
 			ui.caption("Değerlendirme rapordaki referans sınırıyla sayısal karşılaştırmadır; tanı değildir. Rapor işaretleri ayrıca kontrol edilmelidir.")
 			statuses = lab_history["Değerlendirme"].tolist()
 			if any(status.startswith("Referansın") for status in statuses):
@@ -24912,7 +24907,7 @@ def render_measurements() -> None:
 		)
 		edited_clinical_df = ui.data_editor(
 			clinical_summary_df,
-			width="stretch",
+			use_container_width=True,
 			hide_index=True,
 			column_config=get_clinical_growth_column_config(),
 			disabled=[
@@ -24990,7 +24985,7 @@ def render_measurements() -> None:
 			)
 			ui.dataframe(
 				cutoffs_df,
-				width="stretch",
+				use_container_width=True,
 				hide_index=True,
 				column_config=get_who_cutoffs_column_config(),
 			)
@@ -25047,7 +25042,7 @@ def render_measurements() -> None:
 		hist_col_cfg["id"] = None
 		edited_hist_df = ui.data_editor(
 			display_df,
-			width="stretch",
+			use_container_width=True,
 			hide_index=True,
 			num_rows="dynamic",
 			column_config=hist_col_cfg,
@@ -30946,7 +30941,7 @@ def open_report_config_dialog(
 		)
 		ui.caption(f"Önizleme: **{len(quick_df)}** satır · **{len(quick_df.columns)}** aktif sütun (boş sütunlar otomatik filtrelendi).")
 		if not quick_df.empty:
-			ui.dataframe(quick_df.head(8), width="stretch", hide_index=True)
+			ui.dataframe(quick_df.head(8), use_container_width=True, hide_index=True)
 		dl_c1, dl_c2, dl_c3 = ui.columns(3)
 		slug_cls = re.sub(r"[^A-Za-z0-9_-]+", "_", "_".join(dlg_cls_mode) if dlg_cls_mode else "tum_siniflar").strip("_") or "tarama"
 		with dl_c1:
@@ -31185,13 +31180,13 @@ def _render_screening_report_workspace(
 		tbl_h = min(max_h, max(200, 48 + len(report_df) * 35))
 		try:
 			styled_preview = _build_dynamic_screening_styler(report_df)
-			ui.dataframe(styled_preview, width="stretch", hide_index=True, height=tbl_h)
+			ui.dataframe(styled_preview, use_container_width=True, hide_index=True, height=tbl_h)
 		except Exception:
-			ui.dataframe(report_df, width="stretch", hide_index=True, height=tbl_h)
+			ui.dataframe(report_df, use_container_width=True, hide_index=True, height=tbl_h)
 
 		if risk_rows and not compact:
 			with ui.expander("📌 Tarama ve Ölçüm Sonucu Risk / Yönlendirme Özeti", expanded=total_risks > 0):
-				ui.dataframe(pd.DataFrame(risk_rows), width="stretch", hide_index=True)
+				ui.dataframe(pd.DataFrame(risk_rows), use_container_width=True, hide_index=True)
 
 	# Gemini AI Toplu Tarama Analizi & Eksik Veri Bölümü (Aç/Kapat + Serbest/Talimatlı Düzenleme)
 	scr_ai_inc_key = f"{key_prefix}_ai_inc"
@@ -33314,6 +33309,17 @@ button {{ padding: 9px 18px; background: #176b68; color: white; border: none; bo
 </div>
 """
 
+	def _render_classic_wizard_next_btn(btn_lbl: str, *, is_disabled: bool) -> None:
+		if ui.button(
+			btn_lbl,
+			type="primary",
+			disabled=is_disabled,
+			use_container_width=True,
+			key="classic_rep_wizard_next_preview",
+		):
+			ui.session_state[wizard_step_key] = 1
+			ui.rerun()
+
 	if report_mode == "🏫 Tüm Sınıf Raporu (Toplu)":
 		if not all_classes:
 			ui.info("Henüz kayıtlı öğrenci sınıfı bulunmuyor.")
@@ -33346,18 +33352,10 @@ button {{ padding: 9px 18px; background: #176b68; color: white; border: none; bo
 						"Doğum Tarihi": row["birth_date"] or "—",
 					}
 					for row in class_students
-				]), width="stretch", hide_index=True)
+				]), use_container_width=True, hide_index=True)
 			else:
 				ui.warning(f"**{sel_cls_for_report}** sınıfında kayıtlı öğrenci bulunamadı.")
-			if ui.button(
-				"➡️ Sınıf raporu önizlemesine geç",
-				type="primary",
-				disabled=not class_students,
-				use_container_width=True,
-				key="classic_rep_wizard_next_preview",
-			):
-				ui.session_state[wizard_step_key] = 1
-				ui.rerun()
+			_render_classic_wizard_next_btn("➡️ Sınıf raporu önizlemesine geç", is_disabled=not class_students)
 			return
 
 		if not class_students:
@@ -33379,7 +33377,7 @@ button {{ padding: 9px 18px; background: #176b68; color: white; border: none; bo
 				}
 				for r in class_students
 			]
-			ui.dataframe(pd.DataFrame(cls_st_preview), width="stretch", hide_index=True)
+			ui.dataframe(pd.DataFrame(cls_st_preview), use_container_width=True, hide_index=True)
 
 			cls_ai_inc = ui.toggle(
 				"✨ Kayıtlı Öğrenci Gemini AI Değerlendirme & Eksik Veri Bölümlerini Toplu Sınıf Raporuna Dahil Et",
@@ -33455,15 +33453,7 @@ button {{ padding: 9px 18px; background: #176b68; color: white; border: none; bo
 					f"Seçili kişi: **{mask_kvkk_value(student['full_name'], 'name')}** · "
 					f"{student['class_name'] or 'Sınıf belirtilmedi'}"
 				)
-			if ui.button(
-				"➡️ Kişi raporu önizlemesine geç",
-				type="primary",
-				disabled=student is None,
-				use_container_width=True,
-				key="classic_rep_wizard_next_preview",
-			):
-				ui.session_state[wizard_step_key] = 1
-				ui.rerun()
+			_render_classic_wizard_next_btn("➡️ Kişi raporu önizlemesine geç", is_disabled=student is None)
 			return
 		active_person_id = ui.session_state.get("active_person_id")
 		student = get_person_by_id(active_person_id) if active_person_id is not None else None
@@ -33524,17 +33514,17 @@ button {{ padding: 9px 18px; background: #176b68; color: white; border: none; bo
 			if health_profile.empty:
 				ui.caption("Sağlık profili kaydı bulunmuyor.")
 			else:
-				ui.dataframe(health_profile, width="stretch", hide_index=True)
+				ui.dataframe(health_profile, use_container_width=True, hide_index=True)
 			ui.markdown("#### Bakım planı taslakları")
 			if care_plans.empty:
 				ui.caption("Bakım planı kaydı bulunmuyor.")
 			else:
-				ui.dataframe(care_plans, width="stretch", hide_index=True)
+				ui.dataframe(care_plans, use_container_width=True, hide_index=True)
 			ui.markdown("#### 🩺 Klinik Büyüme ve Persantil Değerlendirmesi (WHO / ÇEDD Standardı)")
 			if report_growth_df is not None and not report_growth_df.empty:
 				ui.dataframe(
 					report_growth_df,
-					width="stretch",
+					use_container_width=True,
 					hide_index=True,
 					column_config=get_clinical_growth_column_config(),
 				)
@@ -33545,12 +33535,12 @@ button {{ padding: 9px 18px; background: #176b68; color: white; border: none; bo
 			if vitals.empty:
 				ui.caption("Vital kayıt bulunmuyor.")
 			else:
-				ui.dataframe(vitals, width="stretch", hide_index=True)
+				ui.dataframe(vitals, use_container_width=True, hide_index=True)
 			ui.markdown("#### Tahlil geçmişi")
 			if lab_results.empty:
 				ui.caption("Tahlil kaydı bulunmuyor.")
 			else:
-				ui.dataframe(lab_results, width="stretch", hide_index=True)
+				ui.dataframe(lab_results, use_container_width=True, hide_index=True)
 			ui.markdown("#### Ölçüm ve persantil geçmişi")
 			if measurements.empty:
 				ui.caption("Ölçüm kaydı bulunmuyor.")
@@ -33575,7 +33565,7 @@ button {{ padding: 9px 18px; background: #176b68; color: white; border: none; bo
 				})
 				ui.dataframe(
 					rep_disp,
-					width="stretch",
+					use_container_width=True,
 					hide_index=True,
 					column_config=get_measurement_history_column_config(),
 				)
@@ -33587,7 +33577,7 @@ button {{ padding: 9px 18px; background: #176b68; color: white; border: none; bo
 			if visits.empty:
 				ui.caption("Revir kaydı bulunmuyor.")
 			else:
-				ui.dataframe(visits, width="stretch", hide_index=True)
+				ui.dataframe(visits, use_container_width=True, hide_index=True)
 
 			rep_ai_inc, rep_ai_txt = _render_student_ai_report_editor(int(student["id"]), key_prefix="rep_classic")
 			single_rep_cfg = dict(report_cfg)
@@ -35829,7 +35819,7 @@ def render_settings() -> None:
 						   GROUP BY c.id, c.name, c.teacher_name ORDER BY c.name""",
 						connection,
 					)
-				ui.dataframe(grp_df.drop(columns=["id"], errors="ignore").rename(columns={"Sinif_Adi": "Sınıf / Şube", "Ogretmen_Adi": "Sınıf Öğretmeni", "Ogrenci_Sayisi": "Öğrenci Sayısı"}), width="stretch", hide_index=True)
+				ui.dataframe(grp_df.drop(columns=["id"], errors="ignore").rename(columns={"Sinif_Adi": "Sınıf / Şube", "Ogretmen_Adi": "Sınıf Öğretmeni", "Ogrenci_Sayisi": "Öğrenci Sayısı"}), use_container_width=True, hide_index=True)
 
 				g_c1, g_c2 = ui.columns(2)
 				with g_c1:
@@ -36003,7 +35993,7 @@ def render_settings() -> None:
 					with exp_c2:
 						browse_dist = ui.selectbox("İlçe", b_dists, index=b_d_idx, key="browse_tr_dist")
 					b_villages = get_tr_villages(browse_prov, browse_dist)
-					ui.dataframe(pd.DataFrame({"İl": browse_prov, "İlçe": browse_dist, "Köy / Mahalle": b_villages}), width="stretch", hide_index=True, height=200)
+					ui.dataframe(pd.DataFrame({"İl": browse_prov, "İlçe": browse_dist, "Köy / Mahalle": b_villages}), use_container_width=True, hide_index=True, height=200)
 					add_c1, add_c2 = ui.columns([3, 1])
 					with add_c1:
 						custom_vil = ui.text_input("Özel köy / mahalle ekle", placeholder="Örn: Yeni Mahalle", key="custom_tr_vil_input")
@@ -36278,7 +36268,7 @@ def render_settings() -> None:
 								}
 								for r in diag_rep["results"]
 							]),
-							width="stretch",
+							use_container_width=True,
 							hide_index=True,
 						)
 
@@ -36308,7 +36298,7 @@ def render_settings() -> None:
 					if custom_stations:
 						ui.dataframe(
 							pd.DataFrame([{"İstasyon": s["name"], "Yayın URL (HTTPS)": s["url"]} for s in custom_stations]),
-							width="stretch",
+							use_container_width=True,
 							hide_index=True,
 						)
 						del_c1, del_c2 = ui.columns([2.2, 1.0])
@@ -36583,7 +36573,7 @@ def render_settings() -> None:
 										save_care_plan_section_templates(sec_key, sec_items)
 										ui.success(f"'{new_sec_k.strip()}' eklendi.")
 										ui.rerun()
-						ui.dataframe(pd.DataFrame([{"Başlık": k, "İçerik": v} for k, v in sec_items.items()]), width="stretch", hide_index=True, height=220)
+						ui.dataframe(pd.DataFrame([{"Başlık": k, "İçerik": v} for k, v in sec_items.items()]), use_container_width=True, hide_index=True, height=220)
 						if ui.button("🔄 Bu Bölümü Varsayılanlara Sıfırla", key=f"btn_reset_sec_{sec_key}", type="secondary"):
 							reset_care_plan_section_templates(sec_key)
 							ui.success(f"{sec_title} sıfırlandı.")
@@ -36782,7 +36772,7 @@ def render_settings() -> None:
 					with act_bkp_c2:
 						ui.caption(f"📁 Klasör: `{AUTO_BACKUP_DIR}` · Toplam: **{len(bkp_rows)} / 15**")
 					if bkp_rows:
-						ui.dataframe(pd.DataFrame([{"Yedek Dosyası": r["name"], "Tarih / Saat": r["modified_at"], "Boyut": r["size_str"]} for r in bkp_rows]), width="stretch", hide_index=True, height=min(220, max(110, 48 + len(bkp_rows) * 34)))
+						ui.dataframe(pd.DataFrame([{"Yedek Dosyası": r["name"], "Tarih / Saat": r["modified_at"], "Boyut": r["size_str"]} for r in bkp_rows]), use_container_width=True, hide_index=True, height=min(220, max(110, 48 + len(bkp_rows) * 34)))
 						bkp_map = {f"{r['name']} ({r['modified_at']} · {r['size_str']})": r for r in bkp_rows}
 						sel_bkp = bkp_map[ui.selectbox("İşlem Yapılacak Yedek", list(bkp_map.keys()), key="sel_auto_backup_file")]
 						sel_bkp_path: Path = sel_bkp["path"]
@@ -36912,7 +36902,7 @@ def render_settings() -> None:
 							for c_idx, c_obj in enumerate(parsed_data):
 								with ui.expander(f"🏫 **{c_obj['class_name']}** · 👩‍🏫 {c_obj.get('teacher_name') or '—'} ({len(c_obj['students'])} Öğrenci)", expanded=(c_idx == 0)):
 									if c_obj["students"]:
-										ui.dataframe(pd.DataFrame([{"Okul No": s["student_no"], "Adı Soyadı": s["full_name"], "Cinsiyet": s["sex"], "Doğum Tarihi": s["birth_date"]} for s in c_obj["students"]]), hide_index=True, width="stretch")
+										ui.dataframe(pd.DataFrame([{"Okul No": s["student_no"], "Adı Soyadı": s["full_name"], "Cinsiyet": s["sex"], "Doğum Tarihi": s["birth_date"]} for s in c_obj["students"]]), hide_index=True, use_container_width=True)
 							if ui.button(f"🚀 {total_stu_cnt} Öğrenciyi ve {len(parsed_data)} Şubeyi Aktar", type="primary", key="btn_commit_eokul_import", use_container_width=True):
 								c_add, s_add, s_upd = import_eokul_classes_and_students(parsed_data)
 								ui.balloons()

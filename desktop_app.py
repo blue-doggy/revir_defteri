@@ -35,7 +35,7 @@ def _ensure_standard_streams() -> None:
 
 _ensure_standard_streams()
 
-_DEFAULT_APP_VERSION = "1.66.1"
+_DEFAULT_APP_VERSION = "1.67.0"
 
 
 def _load_app_version() -> str:
@@ -292,6 +292,7 @@ class _RevirDesktopBridge:
 		self._server = server
 		self._window_holder = window_holder
 		self._taskbar_toolbar = taskbar_toolbar
+		self._saved_download_paths: set[str] = set()
 
 	def sync_taskbar_media_state(self, is_playing: bool = False, title: str = "", visible: bool = True) -> dict:
 		""" Görev çubuğu önizleme penceresindeki mini oynatıcı düğmelerini (▶/⏸ ve başlık) günceller. """
@@ -325,9 +326,41 @@ class _RevirDesktopBridge:
 				return {"saved": False, "cancelled": True}
 			out_path = Path(dest[0] if isinstance(dest, (list, tuple)) else dest)
 			out_path.write_bytes(raw_bytes)
+			try:
+				self._saved_download_paths.add(str(out_path.resolve()))
+			except Exception:
+				self._saved_download_paths.add(str(out_path))
 			return {"saved": True, "path": str(out_path)}
 		except Exception as exc:
 			return {"saved": False, "error": str(exc)}
+
+	def reveal_saved_file(self, file_path: str, *, platform_override: str | None = None) -> dict:
+		"""Bu oturumda indirilen dosyayı Windows Gezgini / Finder içinde seçili olarak gösterir."""
+		import subprocess
+
+		raw_p = str(file_path or "").strip()
+		if not raw_p:
+			return {"ok": False, "error": "Dosya yolu boş."}
+		try:
+			resolved = Path(raw_p).resolve()
+		except Exception:
+			resolved = Path(raw_p)
+		if str(resolved) not in self._saved_download_paths and raw_p not in self._saved_download_paths:
+			return {"ok": False, "error": "Yalnızca indirilen dosyalar klasörde gösterilebilir."}
+		if not resolved.exists():
+			return {"ok": False, "error": "Dosya bulunamadı."}
+
+		plat = str(platform_override or sys.platform or "").strip().lower()
+		try:
+			if plat.startswith("win"):
+				subprocess.Popen(["explorer", f"/select,{resolved}"], close_fds=True)
+			elif plat == "darwin":
+				subprocess.Popen(["open", "-R", str(resolved)], close_fds=True)
+			else:
+				subprocess.Popen(["xdg-open", str(resolved.parent)], close_fds=True)
+			return {"ok": True, "path": str(resolved)}
+		except Exception as exc:
+			return {"ok": False, "error": str(exc)}
 
 	def select_music_folder(self, current_dir: str = "") -> dict:
 		"""Yerel klasör seçici penceresini açar ve seçilen müzik klasörü yolunu döndürür."""
