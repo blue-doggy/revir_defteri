@@ -1,11 +1,13 @@
 """Unit tests for Faz 1: Omaha System reference dataset, 5 SQLite tables, CRUD engine, smart suggestions, and academic year isolation."""
 from __future__ import annotations
 
+import io
 import json
 import sqlite3
 import unittest
 from unittest import mock
 
+import docx
 import gemini_assistant as gai
 import omaha_care as ocare
 import persantil
@@ -817,6 +819,201 @@ class TestOmahaCarePhase4GeminiAI(unittest.TestCase):
                 self.assertTrue(revir_ui.session_state.get(f"{tbase}_fv_{astim_tid}_spacer_uyumu"))
                 self.assertIn("ısınma", revir_ui.session_state.get(f"{tbase}_rec_extra") or "")
                 self.assertIn("Yapay Zeka Karar Destek Sınırı", out_tf["main_html"])
+
+
+def _extract_all_docx_text(raw_bytes: bytes) -> str:
+    d = docx.Document(io.BytesIO(raw_bytes))
+    chunks = [p.text for p in d.paragraphs if p.text]
+    for tbl in d.tables:
+        for row in tbl.rows:
+            for cell in row.cells:
+                if cell.text:
+                    chunks.append(cell.text)
+    return "\n".join(chunks)
+
+
+class TestOmahaCarePhase5DocxExports(unittest.TestCase):
+    def test_01_unified_docx_exporter_for_nanda_omaha_and_custom_template(self) -> None:
+        student_meta = {
+            "id": 42,
+            "full_name": "Ayşe Çağlar",
+            "class_name": "5-A",
+            "student_no": "512",
+            "person_type": "Öğrenci",
+            "sex": "K",
+            "birth_date": "2015-04-18",
+        }
+        app_cfg = {
+            "institution_top_header": "T.C. MİLLÎ EĞİTİM BAKANLIĞI",
+            "school_name": "Atatürk Ortaokulu",
+            "nurse_name": "Hemşire Gülşen Öz",
+            "principal_name": "Müdür Kemal Bey",
+        }
+
+        # 1) NANDA-I .docx
+        nanda_bytes = ocare.build_unified_care_plan_docx(
+            mode="nanda",
+            student=student_meta,
+            plan_data={
+                "created_at": "2026-10-20T09:30",
+                "nursing_diagnosis": "Hava Yolu Temizliğinde Etkisizlik Riski",
+                "observed_facts": "Egzersiz sonrası hırıltı",
+                "goals": "SpO2 >= %96 kalması",
+                "interventions": "Spacer ile inhaler eğitimi",
+                "monitoring": "Haftalık solunum değerlendirmesi",
+                "escalation": "SpO2 <%92 ise 112 Acil",
+                "status": "Aktif - İzlemde",
+            },
+            app_settings=app_cfg,
+        )
+        nanda_txt = _extract_all_docx_text(nanda_bytes)
+        self.assertIn("Atatürk Ortaokulu", nanda_txt)
+        self.assertIn("NANDA-I HEMŞİRELİK BAKIM VE İZLEM PLANI", nanda_txt)
+        self.assertIn("Ayşe Çağlar", nanda_txt)
+        self.assertIn("Hava Yolu Temizliğinde Etkisizlik Riski", nanda_txt)
+        self.assertIn("Hemşire Gülşen Öz", nanda_txt)
+        self.assertIn("Müdür Kemal Bey", nanda_txt)
+        self.assertIn(revir_ui.CLINICAL_SUPPORT_NOTICES["report_footer"], nanda_txt)
+
+        # 2) Omaha .docx (4-category matrix + BDD progress table)
+        omaha_bytes = ocare.build_unified_care_plan_docx(
+            mode="omaha",
+            student=student_meta,
+            plan_data={
+                "created_at": "2026-10-20T10:00",
+                "domain_code": "III",
+                "domain_name": "Fizyolojik Alan",
+                "problem_code": "26",
+                "problem_name": "Solunum",
+                "scope_modifier": "Birey",
+                "status_modifier": "Mevcut",
+                "signs_selected": ["Hırıltılı solunum (wheezing) veya astım atağı bulguları"],
+                "signs_custom": ["Teneffüste soğuk hava öksürüğü"],
+                "clinical_summary": "Astım okul takip planı",
+                "plan_status": "Tamamlandı - Hedefe Ulaşıldı",
+                "interventions": [
+                    {
+                        "category": "Tedavi ve İşlemler",
+                        "target_code": "07",
+                        "target_name": "Solunum Bakımı (İnhaler / Nebül / Egzersiz)",
+                        "custom_detail": "2 puf kurtarıcı inhaler",
+                        "is_custom": False,
+                    },
+                    {
+                        "category": "Vaka Yönetimi",
+                        "target_code": "76",
+                        "target_name": "Beden eğitimi ısınma protokolü",
+                        "custom_detail": "",
+                        "is_custom": True,
+                    },
+                ],
+                "evaluations": [
+                    {"eval_stage": "Giriş", "eval_date": "2026-10-20", "knowledge_score": 2, "behavior_score": 2, "status_score": 3, "eval_note": "İlk kayıt", "evaluated_by": "Hemşire Gülşen Öz"},
+                    {"eval_stage": "Çıkış", "eval_date": "2026-11-20", "knowledge_score": 5, "behavior_score": 4, "status_score": 5, "eval_note": "Tam uyum", "evaluated_by": "Hemşire Gülşen Öz"},
+                ],
+            },
+            app_settings=app_cfg,
+        )
+        omaha_txt = _extract_all_docx_text(omaha_bytes)
+        self.assertIn("OMAHA SİSTEMİ HEMŞİRELİK BAKIM VE BDD İZLEM PLANI", omaha_txt)
+        self.assertIn("[26] Solunum", omaha_txt)
+        self.assertIn("[Harici Bulgu] Teneffüste soğuk hava öksürüğü", omaha_txt)
+        self.assertIn("Tedavi ve İşlemler", omaha_txt)
+        self.assertIn("Beden eğitimi ısınma protokolü (Harici)", omaha_txt)
+        self.assertIn("Bilgi: 2→5 | Davranış: 2→4 | Durum: 3→5", omaha_txt)
+        self.assertIn(revir_ui.CLINICAL_SUPPORT_NOTICES["report_footer"], omaha_txt)
+
+        # 3) Custom Template .docx
+        tpl_bytes = ocare.build_unified_care_plan_docx(
+            mode="template",
+            student=student_meta,
+            plan_data={
+                "created_at": "2026-10-21T11:15",
+                "template_title": "Tip 1 Diyabet Okul Güvenlik Şablonu",
+                "schema_snapshot": [
+                    {"key": "hedef_aralik", "label": "Hedef Kan Şekeri Aralığı (mg/dL)", "type": "Kısa Metin"},
+                    {"key": "hipo_kiti_hazir", "label": "Glukagon Kiti Hazır", "type": "Onay Kutusu"},
+                ],
+                "field_values": {
+                    "hedef_aralik": "80 - 150 mg/dL",
+                    "hipo_kiti_hazir": True,
+                },
+                "extra_notes": "Sınıf öğretmeni meyve suyu çekmecesini biliyor.",
+                "record_status": "Aktif - İzlemde",
+            },
+            app_settings=app_cfg,
+        )
+        tpl_txt = _extract_all_docx_text(tpl_bytes)
+        self.assertIn("TİP 1 DİYABET OKUL GÜVENLİK ŞABLONU", tpl_txt)
+        self.assertIn("80 - 150 mg/dL", tpl_txt)
+        self.assertIn("Evet ✔", tpl_txt)
+        self.assertIn("Sınıf öğretmeni meyve suyu çekmecesini biliyor.", tpl_txt)
+        self.assertIn(revir_ui.CLINICAL_SUPPORT_NOTICES["report_footer"], tpl_txt)
+
+    def test_02_card_download_buttons_and_comprehensive_student_report_integration(self) -> None:
+        with isolated_real_db() as (_tmp, _db_p, connect_fn):
+            with connect_fn() as conn:
+                cid = int(conn.execute("INSERT INTO classes(name) VALUES ('6-B')").lastrowid)
+                sid = int(
+                    conn.execute(
+                        """INSERT INTO students(class_id, person_type, student_no, full_name, sex, birth_date)
+                           VALUES (?, 'Öğrenci', '620', 'Ece Şahin', 'K', '2014-05-09')""",
+                        (cid,),
+                    ).lastrowid
+                )
+                conn.execute(
+                    """INSERT INTO care_plans(student_id, created_at, reviewed_by, nursing_diagnosis, goals, interventions, status)
+                       VALUES (?, '2026-10-18T09:00', 'Hemşire', 'Akut Ağrı (NANDA)', 'Ağrı kontrolü', 'Soğuk uygulama', 'Aktif - İzlemde')""",
+                    (sid,),
+                )
+            ocare.save_omaha_care_plan(
+                connect_fn,
+                student_id=sid,
+                problem_code="22",
+                signs_selected=["Sözel olarak ağrı veya sızı ifadesi (baş, karın, kas-iskelet, dismenore)"],
+                interventions=[
+                    {"category": "Tedavi ve İşlemler", "target_code": "52", "custom_detail": "15 dk dinlenme"},
+                ],
+                initial_bdd={"knowledge_score": 3, "behavior_score": 3, "status_score": 2},
+                reviewed_by="Hemşire",
+            )
+            ocare.save_custom_template_record(
+                connect_fn,
+                student_id=sid,
+                template_title="Migren Takip Formu",
+                schema_snapshot=[{"key": "tetikleyici", "label": "Tetikleyici", "type": "Kısa Metin", "options": []}],
+                field_values={"tetikleyici": "Parlak ışık ve uykusuzluk"},
+                extra_notes="Sessiz odada dinlendirildi.",
+                reviewed_by="Hemşire",
+            )
+            persantil.clear_all_data_caches()
+            revir_ui.reset_session()
+
+            # Check Word (.docx) buttons appear in all 3 modes
+            for mode_lbl in ("🩺 NANDA-I", "🌐 Omaha Sistemi", "⭐ Şablonlarım"):
+                revir_ui.session_state[f"main_hp_care_mode_{sid}"] = mode_lbl
+                out_m = revir_ui.run_action_headless(
+                    lambda: persantil.render_care_plan_mode_hub(sid, prefix="main_hp")
+                )
+                self.assertNotIn("Çalışma Zamanı Hatası", out_m["main_html"])
+                self.assertIn("Word (.docx)", out_m["main_html"])
+
+            # Comprehensive student report (.docx & HTML) includes NANDA-I + Omaha + Custom Template
+            rep_docx_bytes = persantil.build_student_report_docx(sid)
+            rep_txt = _extract_all_docx_text(rep_docx_bytes)
+            self.assertIn("Akut Ağrı (NANDA)", rep_txt)
+            self.assertIn("Omaha Sistemi Bakım ve BDD İzlem Planları", rep_txt)
+            self.assertIn("[22] Ağrı", rep_txt)
+            self.assertIn("Özel İzlem Şablonu Kayıtları", rep_txt)
+            self.assertIn("Migren Takip Formu", rep_txt)
+            self.assertIn("Parlak ışık ve uykusuzluk", rep_txt)
+
+            stu_obj = persantil.get_person_by_id(sid)
+            rep_html = persantil.build_student_report_section_html(
+                stu_obj, "T.C. MEB", "Test Okulu", "Hemşire", "Müdür"
+            )
+            self.assertIn("Omaha Sistemi Bakım ve BDD İzlem Planları", rep_html)
+            self.assertIn("Migren Takip Formu", rep_html)
 
 
 if __name__ == "__main__":

@@ -143,7 +143,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.65.0"
+_DEFAULT_APP_VERSION = "1.66.0"
 
 CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
 
@@ -16691,7 +16691,7 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 			card_title = f"{p['created_at'][:10]} · {first_line_diag[:60]}..." if len(first_line_diag) > 60 else f"{p['created_at'][:10]} · {first_line_diag or 'Tanı Girilmedi'}"
 
 			with ui.expander(f"📋 {card_title} ({p_stat})", expanded=False):
-				h_c1, h_c2, h_c3 = ui.columns([2.7, 1.2, 1.0])
+				h_c1, h_c2, h_c3, h_c4 = ui.columns([2.35, 1.0, 1.05, 0.9])
 				with h_c1:
 					ui.markdown(
 						f"<span style='background-color:{bg_col}; color:{fg_col}; font-weight:600; padding:3px 10px; border-radius:12px; border:1px solid {fg_col}; font-size:12px;'>● {p_stat}</span> &nbsp; "
@@ -16699,6 +16699,20 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 						unsafe_allow_html=True
 					)
 				with h_c2:
+					ui.download_button(
+						"🖨️ Word (.docx)",
+						data=lambda _np=dict(p): ocare.build_unified_care_plan_docx(
+							mode="nanda",
+							student=ocare.fetch_student_export_meta(connect_db, person_id),
+							plan_data=_np,
+							app_settings=app_cfg,
+						),
+						file_name=ocare._safe_docx_filename("NANDA_Bakim_Plani", f"Kisi_{person_id}", p_id),
+						mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+						key=f"docx_cp_{prefix}_{p_id}",
+						use_container_width=True,
+					)
+				with h_c3:
 					if ui.button("⭐ Şablon Yap", key=f"tpl_cp_{prefix}_{p_id}", use_container_width=True):
 						card_nt_title = f"{first_line_diag[:48] or 'NANDA-I'} Şablonu #{p_id}"
 						ocare.save_care_plan_template(
@@ -16721,7 +16735,7 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 						)
 						ui.success(f"'{card_nt_title}' şablonlarım bölümüne kaydedildi.")
 						ui.rerun(scope="fragment")
-				with h_c3:
+				with h_c4:
 					if ui.button("🗑️ Planı Sil", key=f"del_cp_{prefix}_{p_id}", type="secondary", use_container_width=True):
 						with connect_db() as connection:
 							connection.execute("DELETE FROM care_plans WHERE id=? AND student_id=?", (p_id, person_id))
@@ -31102,9 +31116,16 @@ def append_student_report_docx_section(doc: docx.Document, student_id: int, is_m
 		if drop_cols: v_disp = v_disp.drop(columns=drop_cols, errors="ignore")
 		add_styled_df_table(doc, v_disp, title="🩺 Revir Başvuru ve Müdahale Kayıtları", empty_msg="Revir ziyareti kaydı bulunmuyor.")
 
-	# 7. Bakım Planı Kayıtları
+	# 7. Bakım Planı Kayıtları (NANDA-I + Omaha Sistemi + Özel İzlem Şablonları)
 	if report_cfg.get("include_care_plans", True):
-		add_styled_df_table(doc, care_plans, title="📝 Bakım Planı Kayıtları", empty_msg="Bakım planı kaydı bulunmuyor.")
+		omaha_rep_df = ocare.build_student_omaha_plans_summary_df(connect_db, student_id)
+		tpl_rep_df = ocare.build_student_custom_templates_summary_df(connect_db, student_id)
+		if not care_plans.empty or (omaha_rep_df.empty and tpl_rep_df.empty):
+			add_styled_df_table(doc, care_plans, title="📝 Bakım Planı Kayıtları", empty_msg="Bakım planı kaydı bulunmuyor.")
+		if not omaha_rep_df.empty:
+			add_styled_df_table(doc, omaha_rep_df, title="🌐 Omaha Sistemi Bakım ve BDD İzlem Planları")
+		if not tpl_rep_df.empty:
+			add_styled_df_table(doc, tpl_rep_df, title="⭐ Özel İzlem Şablonu Kayıtları")
 
 	# 8. Aşı ve Bağışıklama Kayıtları
 	if report_cfg.get("include_vaccinations", True):
@@ -31355,7 +31376,16 @@ def build_student_report_section_html(student: sqlite3.Row, inst_top: str, inst_
 		hp_disp = hp_disp.drop(columns=["Kan_Grubu"], errors="ignore")
 	profile_html = hp_disp.to_html(index=False, border=0, na_rep="—") if not hp_disp.empty else "<p>Sağlık profili yok.</p>"
 
-	care_plans_html = care_plans.to_html(index=False, border=0, na_rep="—") if not care_plans.empty else "<p>Bakım planı kaydı yok.</p>"
+	omaha_html_df = ocare.build_student_omaha_plans_summary_df(connect_db, stu_id)
+	tpl_html_df = ocare.build_student_custom_templates_summary_df(connect_db, stu_id)
+	cp_html_parts: list[str] = []
+	if not care_plans.empty:
+		cp_html_parts.append(care_plans.to_html(index=False, border=0, na_rep="—"))
+	if not omaha_html_df.empty:
+		cp_html_parts.append("<h3>🌐 Omaha Sistemi Bakım ve BDD İzlem Planları</h3>\n" + omaha_html_df.to_html(index=False, border=0, na_rep="—"))
+	if not tpl_html_df.empty:
+		cp_html_parts.append("<h3>⭐ Özel İzlem Şablonu Kayıtları</h3>\n" + tpl_html_df.to_html(index=False, border=0, na_rep="—"))
+	care_plans_html = "\n".join(cp_html_parts) if cp_html_parts else "<p>Bakım planı kaydı yok.</p>"
 	if vac_rows:
 		vac_df = pd.DataFrame([dict(r) for r in vac_rows])
 		vaccinations_html = vac_df.to_html(index=False, border=0, na_rep="—")

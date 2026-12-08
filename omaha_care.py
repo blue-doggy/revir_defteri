@@ -9,10 +9,11 @@ kuralları hiçbir üçüncü parti AGPL/GPL kod tabanından kopyalanmadan sıf�
 from __future__ import annotations
 
 import html as html_lib
+import io
 import json
 import re
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Callable
 
 import pandas as pd
@@ -2842,7 +2843,7 @@ def render_omaha_care_plan_section(
 			safe_dt = html_lib.escape(str(pl.get("updated_at") or pl.get("created_at") or ""))
 			vid_info = f" · Başvuru #{pl['visit_id']}" if pl.get("visit_id") else ""
 
-			hdr_c1, hdr_c2, hdr_c3, hdr_c4 = ui.columns([2.8, 0.9, 0.75, 0.75], vertical_alignment="center")
+			hdr_c1, hdr_c2, hdr_c3, hdr_c4, hdr_c5 = ui.columns([2.4, 0.85, 0.85, 0.7, 0.65], vertical_alignment="center")
 			with hdr_c1:
 				ui.markdown(
 					f"<div style='display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:12.5px;'>"
@@ -2854,6 +2855,20 @@ def render_omaha_care_plan_section(
 					unsafe_allow_html=True,
 				)
 			with hdr_c2:
+				ui.download_button(
+					"🖨️ Word (.docx)",
+					data=lambda _pl=dict(pl): build_unified_care_plan_docx(
+						mode="omaha",
+						student=fetch_student_export_meta(connect_db_fn, person_id),
+						plan_data=_pl,
+						app_settings=fetch_app_export_settings(connect_db_fn),
+					),
+					file_name=_safe_docx_filename("Omaha_Bakim_Plani", f"Kisi_{person_id}", pid),
+					mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+					key=f"{base}_docx_pl_{pid}",
+					use_container_width=True,
+				)
+			with hdr_c3:
 				if ui.button("⭐ Şablon Yap", key=f"{base}_tpl_pl_{pid}", help="Bu Omaha planını kişisel şablonlara kaydet", use_container_width=True):
 					first_ev = (pl.get("evaluations") or [{}])[0]
 					card_tpl_title = f"[{pl['problem_code']}] {pl['problem_name']} ({pl['scope_modifier']}) Şablonu #{pid}"
@@ -2890,11 +2905,11 @@ def render_omaha_care_plan_section(
 					)
 					ui.success(f"'{card_tpl_title}' şablonlarım bölümüne kaydedildi.")
 					ui.rerun(scope="fragment")
-			with hdr_c3:
+			with hdr_c4:
 				if ui.button("✏️ Düzenle", key=f"{base}_edit_pl_{pid}", use_container_width=True):
 					_populate_omaha_editor_from_plan(prefix, person_id, pl, visit_labels, visit_map)
 					ui.rerun(scope="fragment")
-			with hdr_c4:
+			with hdr_c5:
 				if ui.button("🗑️ Sil", key=f"{base}_del_pl_{pid}", use_container_width=True):
 					delete_omaha_care_plan(connect_db_fn, pid, student_id=person_id)
 					if callable(on_after_mutation_fn):
@@ -3612,7 +3627,7 @@ def render_personal_templates_manager(
 		r_stat = str(rec.get("record_status") or "Aktif - İzlemde")
 		r_title = f"📋 {str(rec.get('created_at') or '')[:10]} · {rec['template_title']} [{r_stat}]"
 		with ui.expander(r_title, expanded=False):
-			rh1, rh2, rh3 = ui.columns([3.4, 0.8, 0.8], vertical_alignment="center")
+			rh1, rh2, rh3, rh4 = ui.columns([2.7, 0.9, 0.75, 0.7], vertical_alignment="center")
 			with rh1:
 				safe_rstat = html_lib.escape(r_stat)
 				safe_rrev = html_lib.escape(str(rec.get("reviewed_by") or "Belirtilmedi"))
@@ -3626,6 +3641,20 @@ def render_personal_templates_manager(
 					unsafe_allow_html=True,
 				)
 			with rh2:
+				ui.download_button(
+					"🖨️ Word (.docx)",
+					data=lambda _rec=dict(rec): build_unified_care_plan_docx(
+						mode="template",
+						student=fetch_student_export_meta(connect_db_fn, person_id),
+						plan_data=_rec,
+						app_settings=fetch_app_export_settings(connect_db_fn),
+					),
+					file_name=_safe_docx_filename("Ozel_Sablon_Kaydi", f"Kisi_{person_id}", rid),
+					mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+					key=f"{prefix}_docx_ctrec_{rid}",
+					use_container_width=True,
+				)
+			with rh3:
 				if ui.button("✏️ Düzenle", key=f"{prefix}_edit_ctrec_{rid}", use_container_width=True):
 					snap_e = list(rec.get("schema_snapshot") or [])
 					fvals_e = dict(rec.get("field_values") or {})
@@ -3643,7 +3672,7 @@ def render_personal_templates_manager(
 					ui.session_state[f"{tbase}_rec_stat"] = r_stat
 					ui.session_state[focus_key] = "use"
 					ui.rerun(scope="fragment")
-			with rh3:
+			with rh4:
 				if ui.button("🗑️ Sil", key=f"{prefix}_del_ctrec_{rid}", use_container_width=True):
 					delete_custom_template_record(connect_db_fn, rid, student_id=person_id)
 					if callable(on_after_mutation_fn):
@@ -3688,4 +3717,462 @@ def render_templates_preview_section(
 		prefix=prefix,
 		on_after_mutation_fn=on_after_mutation_fn,
 	)
+
+
+# ==============================================================================
+# 7. BİRLEŞİK RESMİ WORD (.DOCX) BAKIM PLANI ÇIKTISI VE RAPOR TABLOLARI
+# ==============================================================================
+
+def _safe_docx_filename(prefix_tag: str, student_name: str, item_id: int | str) -> str:
+	slug_stu = re.sub(r"[^a-zA-Z0-9_]+", "_", _tr_fold(student_name)).strip("_") or "ogrenci"
+	slug_pre = re.sub(r"[^a-zA-Z0-9_]+", "_", str(prefix_tag or "Bakim_Plani")).strip("_")
+	return f"{slug_pre}_{slug_stu}_{item_id}.docx"
+
+
+def fetch_student_export_meta(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	student_id: int,
+) -> dict[str, Any]:
+	try:
+		with connect_db_fn() as conn:
+			row = conn.execute(
+				"""SELECT s.id, s.full_name, s.student_no, s.person_type, s.sex, s.birth_date,
+				          COALESCE(c.name, 'Sınıfsız') AS class_name
+				   FROM students s
+				   LEFT JOIN classes c ON c.id = s.class_id
+				   WHERE s.id=?""",
+				(int(student_id),),
+			).fetchone()
+		return dict(row) if row else {"id": int(student_id), "full_name": f"Kişi #{student_id}"}
+	except Exception:
+		return {"id": int(student_id), "full_name": f"Kişi #{student_id}"}
+
+
+def fetch_app_export_settings(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+) -> dict[str, Any]:
+	cfg: dict[str, Any] = {}
+	try:
+		with connect_db_fn() as conn:
+			if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_settings'").fetchone():
+				for r in conn.execute("SELECT key, value FROM app_settings").fetchall():
+					cfg[str(r[0])] = r[1]
+	except Exception:
+		pass
+	return cfg
+
+
+def _set_docx_cell_bg_and_padding(cell: Any, fill_hex: str, *, parse_xml_fn: Any, nsdecls_fn: Any) -> None:
+	tc_pr = cell._tc.get_or_add_tcPr()
+	if fill_hex:
+		shd = parse_xml_fn(f'<w:shd {nsdecls_fn("w")} w:fill="{fill_hex}"/>')
+		tc_pr.append(shd)
+	tc_mar = parse_xml_fn(
+		f'<w:tcMar {nsdecls_fn("w")}>'
+		f'<w:top w:w="70" w:type="dxa"/><w:bottom w:w="70" w:type="dxa"/>'
+		f'<w:left w:w="105" w:type="dxa"/><w:right w:w="105" w:type="dxa"/>'
+		f'</w:tcMar>'
+	)
+	tc_pr.append(tc_mar)
+
+
+def _set_docx_table_borders(table: Any, color_hex: str = "CBD5E1", sz: str = "4", *, parse_xml_fn: Any, nsdecls_fn: Any) -> None:
+	tbl_pr = table._tbl.tblPr
+	borders = parse_xml_fn(
+		f'<w:tblBorders {nsdecls_fn("w")}>'
+		f'<w:top w:val="single" w:sz="{sz}" w:space="0" w:color="{color_hex}"/>'
+		f'<w:bottom w:val="single" w:sz="{sz}" w:space="0" w:color="{color_hex}"/>'
+		f'<w:left w:val="single" w:sz="{sz}" w:space="0" w:color="{color_hex}"/>'
+		f'<w:right w:val="single" w:sz="{sz}" w:space="0" w:color="{color_hex}"/>'
+		f'<w:insideH w:val="single" w:sz="{sz}" w:space="0" w:color="{color_hex}"/>'
+		f'<w:insideV w:val="single" w:sz="{sz}" w:space="0" w:color="{color_hex}"/>'
+		f'</w:tblBorders>'
+	)
+	tbl_pr.append(borders)
+
+
+def build_unified_care_plan_docx(
+	*,
+	mode: str,
+	student: dict[str, Any] | sqlite3.Row | None,
+	plan_data: dict[str, Any] | sqlite3.Row,
+	app_settings: dict[str, Any] | None = None,
+) -> bytes:
+	"""
+	NANDA-I ('nanda'), Omaha Sistemi ('omaha') ve Kişisel Özel Şablon ('template') kayıtları için
+	kurumsal antetli, imza bloklu ve yasal karar destek dipnotlu resmi Word (.docx) belgesi üretir.
+	"""
+	import docx
+	from docx.enum.section import WD_ORIENT
+	from docx.enum.table import WD_TABLE_ALIGNMENT
+	from docx.enum.text import WD_ALIGN_PARAGRAPH
+	from docx.oxml import parse_xml
+	from docx.oxml.ns import nsdecls
+	from docx.shared import Cm, Pt, RGBColor
+
+	cfg = dict(app_settings or {})
+	stu = dict(student) if student is not None else {}
+	pdata = dict(plan_data) if plan_data is not None else {}
+	norm_mode = str(mode or "omaha").strip().lower()
+
+	inst_top = str(cfg.get("institution_top_header") or "T.C. MİLLÎ EĞİTİM BAKANLIĞI").strip()
+	inst_school = str(cfg.get("school_name") or "").strip()
+	inst_nurse = str(pdata.get("reviewed_by") or cfg.get("nurse_name") or "Okul Revir Sorumlusu").strip()
+	inst_princ = str(cfg.get("principal_name") or "Okul Müdürü").strip()
+
+	doc = docx.Document()
+	sec = doc.sections[0]
+	sec.orientation = WD_ORIENT.PORTRAIT
+	sec.page_width = Cm(21.0)
+	sec.page_height = Cm(29.7)
+	sec.top_margin = Cm(1.5)
+	sec.bottom_margin = Cm(1.5)
+	sec.left_margin = Cm(1.5)
+	sec.right_margin = Cm(1.5)
+
+	# 1. Kurumsal Antet Başlığı
+	p_top = doc.add_paragraph()
+	p_top.alignment = WD_ALIGN_PARAGRAPH.CENTER
+	p_top.paragraph_format.space_before = Pt(2)
+	p_top.paragraph_format.space_after = Pt(1)
+	top_line = f"{inst_top} · {inst_school}" if inst_school else inst_top
+	r_top = p_top.add_run(top_line)
+	r_top.font.name = "Calibri"
+	r_top.font.size = Pt(10)
+	r_top.font.color.rgb = RGBColor(100, 116, 139)
+
+	if norm_mode == "nanda":
+		doc_title = "NANDA-I HEMŞİRELİK BAKIM VE İZLEM PLANI"
+	elif norm_mode in ("template", "custom_template", "ozel"):
+		tpl_t = str(pdata.get("template_title") or "ÖZEL İZLEM FORMU").replace("i", "İ").replace("ı", "I").upper()
+		doc_title = f"OKUL SAĞLIĞI ÖZEL İZLEM VE BAKIM FORMU — {tpl_t}"
+	else:
+		doc_title = "OMAHA SİSTEMİ HEMŞİRELİK BAKIM VE BDD İZLEM PLANI"
+
+	p_ttl = doc.add_paragraph()
+	p_ttl.alignment = WD_ALIGN_PARAGRAPH.CENTER
+	p_ttl.paragraph_format.space_before = Pt(2)
+	p_ttl.paragraph_format.space_after = Pt(2)
+	r_ttl = p_ttl.add_run(doc_title)
+	r_ttl.font.name = "Calibri"
+	r_ttl.font.size = Pt(13)
+	r_ttl.bold = True
+	r_ttl.font.color.rgb = RGBColor(15, 118, 110)
+
+	rec_dt = str(pdata.get("created_at") or date.today().isoformat())[:16].replace("T", " ")
+	p_sub = doc.add_paragraph()
+	p_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
+	p_sub.paragraph_format.space_before = Pt(0)
+	p_sub.paragraph_format.space_after = Pt(6)
+	r_sub = p_sub.add_run(f"Belge Düzenleme Tarihi: {date.today().strftime('%d.%m.%Y')} · Kayıt Tarihi: {rec_dt}")
+	r_sub.font.name = "Calibri"
+	r_sub.font.size = Pt(8.8)
+	r_sub.font.color.rgb = RGBColor(100, 116, 139)
+
+	# 2. Öğrenci / Kişi Kimlik Kutusu (2x3)
+	sex_raw = str(stu.get("sex") or "").upper()
+	sex_lbl = "Kız" if sex_raw == "K" else ("Erkek" if sex_raw == "E" else "Belirtilmedi")
+	id_tbl = doc.add_table(rows=2, cols=3)
+	id_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+	_set_docx_table_borders(id_tbl, "CBD5E1", "4", parse_xml_fn=parse_xml, nsdecls_fn=nsdecls)
+	id_grid = [
+		[
+			("Adı Soyadı", str(stu.get("full_name") or "—")),
+			("Sınıf / Şube", str(stu.get("class_name") or "—")),
+			("Okul No", str(stu.get("student_no") or "—")),
+		],
+		[
+			("Kayıt Türü", str(stu.get("person_type") or "Öğrenci")),
+			("Cinsiyet", sex_lbl),
+			("Doğum Tarihi", str(stu.get("birth_date") or "—")),
+		],
+	]
+	for ri, r_items in enumerate(id_grid):
+		for ci, (k_lbl, v_val) in enumerate(r_items):
+			c = id_tbl.cell(ri, ci)
+			_set_docx_cell_bg_and_padding(c, "F8FAFC", parse_xml_fn=parse_xml, nsdecls_fn=nsdecls)
+			cp = c.paragraphs[0]
+			cp.paragraph_format.space_after = Pt(0)
+			rk = cp.add_run(f"{k_lbl}: ")
+			rk.font.name = "Calibri"
+			rk.font.size = Pt(9)
+			rk.font.color.rgb = RGBColor(100, 116, 139)
+			rv = cp.add_run(v_val)
+			rv.font.name = "Calibri"
+			rv.font.size = Pt(9)
+			rv.bold = True
+			rv.font.color.rgb = RGBColor(15, 23, 42)
+
+	def _add_sec_heading(title_txt: str) -> None:
+		ph = doc.add_paragraph()
+		ph.paragraph_format.space_before = Pt(9)
+		ph.paragraph_format.space_after = Pt(3)
+		rh = ph.add_run(title_txt)
+		rh.font.name = "Calibri"
+		rh.font.size = Pt(10.5)
+		rh.bold = True
+		rh.font.color.rgb = RGBColor(15, 118, 110)
+
+	def _add_kv_table(rows_kv: list[tuple[str, str]]) -> None:
+		tbl = doc.add_table(rows=len(rows_kv), cols=2)
+		tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+		_set_docx_table_borders(tbl, "CBD5E1", "4", parse_xml_fn=parse_xml, nsdecls_fn=nsdecls)
+		for idx_r, (k_txt, v_txt) in enumerate(rows_kv):
+			c0, c1 = tbl.cell(idx_r, 0), tbl.cell(idx_r, 1)
+			c0.width = Cm(5.2)
+			c1.width = Cm(12.8)
+			_set_docx_cell_bg_and_padding(c0, "F0FDFA", parse_xml_fn=parse_xml, nsdecls_fn=nsdecls)
+			_set_docx_cell_bg_and_padding(c1, "FFFFFF", parse_xml_fn=parse_xml, nsdecls_fn=nsdecls)
+			p0, p1 = c0.paragraphs[0], c1.paragraphs[0]
+			p0.paragraph_format.space_after = Pt(0)
+			p1.paragraph_format.space_after = Pt(0)
+			r0 = p0.add_run(str(k_txt))
+			r0.font.name = "Calibri"
+			r0.font.size = Pt(9.2)
+			r0.bold = True
+			r0.font.color.rgb = RGBColor(15, 118, 110)
+			r1 = p1.add_run(str(v_txt or "—"))
+			r1.font.name = "Calibri"
+			r1.font.size = Pt(9.2)
+			r1.font.color.rgb = RGBColor(30, 41, 59)
+
+	# 3. Moda Özgü Klinik Gövde
+	if norm_mode == "nanda":
+		_add_sec_heading("1. NANDA-I Hemşirelik Bakım Planı Detayları")
+		_add_kv_table([
+			("Hemşirelik Tanısı (NANDA-I)", str(pdata.get("nursing_diagnosis") or pdata.get("diagnosis") or "—")),
+			("Gözlenen Olgular ve Bulgular", str(pdata.get("observed_facts") or "—")),
+			("Bakım Hedefleri (NOC)", str(pdata.get("goals") or "—")),
+			("Hemşirelik Girişimleri (NIC)", str(pdata.get("interventions") or "—")),
+			("İzlem ve Değerlendirme Sıklığı", str(pdata.get("monitoring") or "—")),
+			("Yönlendirme / Acil Sevk Kriteri", str(pdata.get("escalation") or "—")),
+			("Plan Durumu ve Sorumlu", f"{pdata.get('status') or 'Aktif - İzlemde'} · {inst_nurse}"),
+		])
+
+	elif norm_mode in ("template", "custom_template", "ozel"):
+		_add_sec_heading(f"1. Şablon Alanları ve Klinik Kayıt ({pdata.get('template_title') or 'Özel Form'})")
+		snap_list = list(pdata.get("schema_snapshot") or [])
+		if not snap_list and pdata.get("schema_snapshot_json"):
+			try:
+				snap_list = json.loads(str(pdata["schema_snapshot_json"]))
+			except Exception:
+				snap_list = []
+		fv_map = dict(pdata.get("field_values") or {})
+		if not fv_map and pdata.get("field_values_json"):
+			try:
+				fv_map = json.loads(str(pdata["field_values_json"]))
+			except Exception:
+				fv_map = {}
+
+		kv_items: list[tuple[str, str]] = []
+		for fld in snap_list:
+			fk = str(fld.get("key") or "")
+			fl = str(fld.get("label") or fk)
+			raw_v = fv_map.get(fk, "")
+			if isinstance(raw_v, bool):
+				disp_v = "Evet ✔" if raw_v else "Hayır ✖"
+			else:
+				disp_v = str(raw_v).strip() or "—"
+			kv_items.append((fl, disp_v))
+		if pdata.get("extra_notes"):
+			kv_items.append(("Ek Klinik Not / Açıklama", str(pdata["extra_notes"])))
+		kv_items.append(("Kayıt Durumu ve Sorumlu", f"{pdata.get('record_status') or 'Aktif - İzlemde'} · {inst_nurse}"))
+		_add_kv_table(kv_items)
+
+	else:
+		# Omaha Sistemi Resmi 3 Bölümlü Tablo (Problem + 4 Kategorili Girişim Matrisi + BDD 1-5 Tablosu)
+		_add_sec_heading("1. Omaha Problem Sınıflama ve Belirti / Bulgular")
+		std_signs = list(pdata.get("signs_selected") or [])
+		cus_signs = list(pdata.get("signs_custom") or [])
+		signs_lines = [f"• {s}" for s in std_signs] + [f"• [Harici Bulgu] {s}" for s in cus_signs]
+		bdd_summary = str(pdata.get("bdd_badge") or format_bdd_progress_badge(list(pdata.get("evaluations") or [])))
+		_add_kv_table([
+			("Omaha Alanı", f"{pdata.get('domain_code') or '—'} · {pdata.get('domain_name') or '—'}"),
+			("Omaha Problemi", f"[{pdata.get('problem_code') or '—'}] {pdata.get('problem_name') or '—'}"),
+			("Düzenleyiciler (Düzey / Durum)", f"{pdata.get('scope_modifier') or 'Birey'} · {pdata.get('status_modifier') or 'Mevcut'}"),
+			("Gözlenen Belirti ve Bulgular", "\n".join(signs_lines) if signs_lines else "Belirti işaretlenmedi (Potansiyel / Sağlığı Geliştirme)"),
+			("Klinik İzlem Özeti", str(pdata.get("clinical_summary") or "—")),
+			("BDD Gelişim Özeti ve Plan Durumu", f"{bdd_summary} · {pdata.get('plan_status') or 'Aktif - İzlemde'}"),
+		])
+
+		_add_sec_heading("2. Omaha Girişim Şeması (4 Kategori Matrisi)")
+		ints_data = list(pdata.get("interventions") or [])
+		if not ints_data:
+			_add_kv_table([("Planlanan Girişimler", "Henüz girişim satırı eklenmemiştir.")])
+		else:
+			it_tbl = doc.add_table(rows=len(ints_data) + 1, cols=3)
+			it_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+			_set_docx_table_borders(it_tbl, "CBD5E1", "4", parse_xml_fn=parse_xml, nsdecls_fn=nsdecls)
+			headers_it = ("Girişim Kategorisi", "Odak / Hedef (01–76)", "Okul İçi Uygulama Detayı")
+			for hi, htxt in enumerate(headers_it):
+				hc = it_tbl.cell(0, hi)
+				_set_docx_cell_bg_and_padding(hc, "0F766E", parse_xml_fn=parse_xml, nsdecls_fn=nsdecls)
+				hp_p = hc.paragraphs[0]
+				hp_p.paragraph_format.space_after = Pt(0)
+				hr = hp_p.add_run(htxt)
+				hr.font.name = "Calibri"
+				hr.font.size = Pt(9)
+				hr.bold = True
+				hr.font.color.rgb = RGBColor(255, 255, 255)
+			for r_idx, it_row in enumerate(ints_data, start=1):
+				bg_r = "FFFFFF" if r_idx % 2 == 1 else "F8FAFC"
+				tag_c = " (Harici)" if it_row.get("is_custom") else ""
+				t_disp = f"[{it_row.get('target_code') or '76'}] {it_row.get('target_name') or '—'}{tag_c}"
+				vals_it = (
+					str(it_row.get("category") or "—"),
+					t_disp,
+					str(it_row.get("custom_detail") or "Standart protokol uygulaması"),
+				)
+				for c_idx, v_str in enumerate(vals_it):
+					cc = it_tbl.cell(r_idx, c_idx)
+					_set_docx_cell_bg_and_padding(cc, bg_r, parse_xml_fn=parse_xml, nsdecls_fn=nsdecls)
+					cp_i = cc.paragraphs[0]
+					cp_i.paragraph_format.space_after = Pt(0)
+					cr = cp_i.add_run(v_str)
+					cr.font.name = "Calibri"
+					cr.font.size = Pt(8.8)
+					cr.font.color.rgb = RGBColor(30, 41, 59)
+
+		_add_sec_heading("3. Problem Sonuç Değerlendirme Ölçeği — BDD (1–5 Likert)")
+		evals_data = list(pdata.get("evaluations") or [])
+		if not evals_data:
+			_add_kv_table([("BDD Değerlendirme Kaydı", "Henüz BDD puanlaması girilmemiştir.")])
+		else:
+			ev_tbl = doc.add_table(rows=len(evals_data) + 1, cols=6)
+			ev_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+			_set_docx_table_borders(ev_tbl, "CBD5E1", "4", parse_xml_fn=parse_xml, nsdecls_fn=nsdecls)
+			headers_ev = ("Aşama", "Tarih", "Bilgi (1–5)", "Davranış (1–5)", "Durum (1–5)", "İzlem Notu / Değerlendiren")
+			for hi, htxt in enumerate(headers_ev):
+				hc = ev_tbl.cell(0, hi)
+				_set_docx_cell_bg_and_padding(hc, "0F766E", parse_xml_fn=parse_xml, nsdecls_fn=nsdecls)
+				hp_p = hc.paragraphs[0]
+				hp_p.paragraph_format.space_after = Pt(0)
+				hr = hp_p.add_run(htxt)
+				hr.font.name = "Calibri"
+				hr.font.size = Pt(8.8)
+				hr.bold = True
+				hr.font.color.rgb = RGBColor(255, 255, 255)
+			for r_idx, ev_row in enumerate(evals_data, start=1):
+				bg_r = "FFFFFF" if r_idx % 2 == 1 else "F8FAFC"
+				ks = clamp_bdd_score(ev_row.get("knowledge_score", 3))
+				bs = clamp_bdd_score(ev_row.get("behavior_score", 3))
+				ss = clamp_bdd_score(ev_row.get("status_score", 3))
+				note_ev = str(ev_row.get("eval_note") or "").strip()
+				by_ev = str(ev_row.get("evaluated_by") or "").strip()
+				note_by = " · ".join(x for x in (note_ev, by_ev) if x) or "—"
+				vals_ev = (
+					str(ev_row.get("eval_stage") or "Giriş"),
+					str(ev_row.get("eval_date") or "")[:16].replace("T", " "),
+					OMAHA_BDD_RUBRIC["knowledge"].get(ks, str(ks)),
+					OMAHA_BDD_RUBRIC["behavior"].get(bs, str(bs)),
+					OMAHA_BDD_RUBRIC["status"].get(ss, str(ss)),
+					note_by,
+				)
+				for c_idx, v_str in enumerate(vals_ev):
+					cc = ev_tbl.cell(r_idx, c_idx)
+					_set_docx_cell_bg_and_padding(cc, bg_r, parse_xml_fn=parse_xml, nsdecls_fn=nsdecls)
+					cp_e = cc.paragraphs[0]
+					cp_e.paragraph_format.space_after = Pt(0)
+					cr = cp_e.add_run(v_str)
+					cr.font.name = "Calibri"
+					cr.font.size = Pt(8.5)
+					cr.font.color.rgb = RGBColor(30, 41, 59)
+
+	# 4. Resmi İmza Bloğu
+	p_sp = doc.add_paragraph()
+	p_sp.paragraph_format.space_after = Pt(8)
+	sig_tbl = doc.add_table(rows=1, cols=3)
+	sig_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+	sig_cols = (
+		f"{inst_nurse}\nOkul Revir Sorumlusu\n\n(İmza / Kaşe)",
+		"Veli Bilgilendirme Onayı\n\n\n(Tarih / İmza)",
+		f"{inst_princ}\nOkul Müdürü\n\n(Mühür / İmza)",
+	)
+	for s_idx, s_txt in enumerate(sig_cols):
+		sc = sig_tbl.cell(0, s_idx)
+		_set_docx_cell_bg_and_padding(sc, "", parse_xml_fn=parse_xml, nsdecls_fn=nsdecls)
+		sp = sc.paragraphs[0]
+		sp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+		sr = sp.add_run(s_txt)
+		sr.font.name = "Calibri"
+		sr.font.size = Pt(9)
+		sr.font.color.rgb = RGBColor(30, 41, 59)
+
+	# 5. Zorunlu Yasal ve Mesleki Karar Destek Dipnotu (report_footer)
+	p_ft = doc.add_paragraph()
+	p_ft.alignment = WD_ALIGN_PARAGRAPH.CENTER
+	p_ft.paragraph_format.space_before = Pt(8)
+	p_ft.paragraph_format.space_after = Pt(2)
+	r_ft = p_ft.add_run(ui.CLINICAL_SUPPORT_NOTICES.get("report_footer", ""))
+	r_ft.font.name = "Calibri"
+	r_ft.font.size = Pt(7.5)
+	r_ft.font.color.rgb = RGBColor(148, 163, 184)
+
+	buf = io.BytesIO()
+	doc.save(buf)
+	return buf.getvalue()
+
+
+def build_student_omaha_plans_summary_df(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	student_id: int,
+) -> pd.DataFrame:
+	"""Kapsamlı öğrenci sağlık raporuna eklenecek Omaha bakım planları özet tablosunu üretir."""
+	plans = get_student_omaha_plans(connect_db_fn, student_id)
+	cols = ["Tarih", "Omaha_Problemi", "Düzenleyici", "Belirtiler", "Girişimler_4_Kategori", "BDD_Gelişimi", "Durum", "Sorumlu"]
+	if not plans:
+		return pd.DataFrame(columns=cols)
+	rows: list[dict[str, str]] = []
+	for pl in plans:
+		signs_all = list(pl.get("signs_selected") or []) + [f"(Harici) {s}" for s in (pl.get("signs_custom") or [])]
+		ints_all = [
+			f"{it.get('category')}: [{it.get('target_code')}] {it.get('target_name')}"
+			+ (f" ({it['custom_detail']})" if it.get("custom_detail") else "")
+			for it in (pl.get("interventions") or [])
+		]
+		rows.append({
+			"Tarih": str(pl.get("created_at") or "")[:16].replace("T", " "),
+			"Omaha_Problemi": f"[{pl['problem_code']}] {pl['problem_name']} ({pl['domain_name']})",
+			"Düzenleyici": f"{pl.get('scope_modifier') or 'Birey'} · {pl.get('status_modifier') or 'Mevcut'}",
+			"Belirtiler": "; ".join(signs_all) or "—",
+			"Girişimler_4_Kategori": "; ".join(ints_all) or "—",
+			"BDD_Gelişimi": str(pl.get("bdd_badge") or "—"),
+			"Durum": str(pl.get("plan_status") or "Aktif - İzlemde"),
+			"Sorumlu": str(pl.get("reviewed_by") or "—"),
+		})
+	return pd.DataFrame(rows, columns=cols)
+
+
+def build_student_custom_templates_summary_df(
+	connect_db_fn: Callable[[], sqlite3.Connection],
+	student_id: int,
+) -> pd.DataFrame:
+	"""Kapsamlı öğrenci sağlık raporuna eklenecek özel şablon kayıtları özet tablosunu üretir."""
+	recs = get_student_custom_template_records(connect_db_fn, student_id)
+	cols = ["Tarih", "Şablon_Adı", "Form_Alanları", "Ek_Not", "Durum", "Sorumlu"]
+	if not recs:
+		return pd.DataFrame(columns=cols)
+	rows: list[dict[str, str]] = []
+	for rec in recs:
+		fv = dict(rec.get("field_values") or {})
+		snap = list(rec.get("schema_snapshot") or [])
+		kv_bits: list[str] = []
+		for fld in snap:
+			fk = str(fld.get("key") or "")
+			fl = str(fld.get("label") or fk)
+			val = fv.get(fk, "")
+			if isinstance(val, bool):
+				val = "Evet" if val else "Hayır"
+			if val not in ("", None):
+				kv_bits.append(f"{fl}: {val}")
+		rows.append({
+			"Tarih": str(rec.get("created_at") or "")[:16].replace("T", " "),
+			"Şablon_Adı": str(rec.get("template_title") or "Özel Form"),
+			"Form_Alanları": " | ".join(kv_bits) or "—",
+			"Ek_Not": str(rec.get("extra_notes") or "—"),
+			"Durum": str(rec.get("record_status") or "Aktif - İzlemde"),
+			"Sorumlu": str(rec.get("reviewed_by") or "—"),
+		})
+	return pd.DataFrame(rows, columns=cols)
+
 
