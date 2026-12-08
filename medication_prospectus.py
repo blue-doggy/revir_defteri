@@ -5,6 +5,7 @@ Türkiye Piyasası Genel İlaç Veri Bankası ve Yapay Zekâ Destekli Sorgulama 
 """
 from __future__ import annotations
 
+import contextlib
 import gzip
 import html
 import json
@@ -1712,14 +1713,12 @@ def sync_tabip_catalog_from_github(target_dir: Path | None = None, timeout: floa
 		write_path.parent.mkdir(parents=True, exist_ok=True)
 		tmp_db.write_bytes(raw_db)
 		try:
-			conn = sqlite3.connect(tmp_db)
-			conn.row_factory = sqlite3.Row
-			tbl_row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").fetchone()
-			if not tbl_row:
-				conn.close()
-				return False, "İndirilen TABİP veritabanında tablo bulunamadı.", 0
-			rows = conn.execute(f"SELECT * FROM [{tbl_row[0]}]").fetchall()
-			conn.close()
+			with contextlib.closing(sqlite3.connect(tmp_db)) as conn:
+				conn.row_factory = sqlite3.Row
+				tbl_row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").fetchone()
+				if not tbl_row:
+					return False, "İndirilen TABİP veritabanında tablo bulunamadı.", 0
+				rows = conn.execute(f"SELECT * FROM [{tbl_row[0]}]").fetchall()
 		finally:
 			try:
 				tmp_db.unlink(missing_ok=True)

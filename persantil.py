@@ -143,7 +143,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.66.0"
+_DEFAULT_APP_VERSION = "1.66.1"
 
 CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
 
@@ -2898,6 +2898,27 @@ _YEAR_EPISODIC_TABLES: tuple[str, ...] = (
 	"seizure_logs",
 	"isolation_records",
 	"insulin_bolus_logs",
+	"dorm_observation_vitals",
+	"dorm_observation_stays",
+	"dorm_med_dose_logs",
+	"dorm_shift_handovers",
+	"dorm_emergency_transfers",
+	"dorm_room_med_inspections",
+	"dorm_night_glucose_logs",
+	"dorm_isolation_stays",
+	"dorm_leave_returns",
+	"dorm_rest_and_exemptions",
+	"dorm_sports_exemptions",
+	"dorm_tournament_kits",
+	"dorm_food_samples",
+	"dorm_staff_health_checks",
+	"dorm_dysmenorrhea_logs",
+	"dorm_personal_hygiene_checks",
+	"dorm_device_night_custody",
+	"dorm_facility_sanitation_logs",
+	"dorm_psychosocial_sleep_logs",
+	"dorm_parent_visit_notes",
+	"calendar_leaf_item_states",
 )
 
 _YEAR_FRESH_TABLES: tuple[str, ...] = (
@@ -2922,6 +2943,29 @@ _YEAR_FRESH_TABLES: tuple[str, ...] = (
 	"vital_readings",
 	"measurements",
 	"visits",
+	"dorm_observation_vitals",
+	"dorm_observation_stays",
+	"dorm_med_dose_logs",
+	"dorm_med_schedules",
+	"dorm_shift_handovers",
+	"dorm_emergency_transfers",
+	"dorm_room_med_inspections",
+	"dorm_night_glucose_logs",
+	"dorm_isolation_stays",
+	"dorm_leave_returns",
+	"dorm_rest_and_exemptions",
+	"dorm_sports_exemptions",
+	"dorm_tournament_kits",
+	"dorm_food_samples",
+	"dorm_staff_health_checks",
+	"dorm_dysmenorrhea_logs",
+	"dorm_personal_hygiene_checks",
+	"dorm_device_night_custody",
+	"dorm_facility_sanitation_logs",
+	"dorm_psychosocial_sleep_logs",
+	"dorm_parent_visit_notes",
+	"dorm_residents",
+	"dorm_hygiene_support_stock",
 	"cafeteria_cash_ledger",
 	"cafeteria_monthly_fees",
 	"cafeteria_purchase_items",
@@ -2935,6 +2979,7 @@ _YEAR_FRESH_TABLES: tuple[str, ...] = (
 	"supply_movements",
 	"infirmary_inventory",
 	"fridge_temp_logs",
+	"calendar_leaf_item_states",
 	"calendar_events",
 	"calendar_daily_notes",
 	"students",
@@ -3021,11 +3066,24 @@ def create_academic_year(
 			has_diners_tbl = conn.execute(
 				"SELECT 1 FROM sqlite_master WHERE type='table' AND name='cafeteria_diners'"
 			).fetchone()
+			has_dorm_res_tbl = conn.execute(
+				"SELECT 1 FROM sqlite_master WHERE type='table' AND name='dorm_residents'"
+			).fetchone()
+			dorm_res_cols = (
+				{r[1] for r in conn.execute("PRAGMA table_info(dorm_residents)").fetchall()}
+				if has_dorm_res_tbl
+				else set()
+			)
 			for cid in graduating_ids:
 				try:
 					if has_diners_tbl:
 						conn.execute(
 							"DELETE FROM cafeteria_diners WHERE student_id IN (SELECT id FROM students WHERE class_id=?)",
+							(cid,),
+						)
+					if has_dorm_res_tbl:
+						conn.execute(
+							"DELETE FROM dorm_residents WHERE student_id IN (SELECT id FROM students WHERE class_id=?)",
 							(cid,),
 						)
 					conn.execute("DELETE FROM classes WHERE id=?", (cid,))
@@ -3037,6 +3095,11 @@ def create_academic_year(
 				new_c = f"{g + 1}{sfx}"
 				try:
 					conn.execute("UPDATE classes SET name=? WHERE id=?", (new_c, cid))
+					if has_dorm_res_tbl and "class_name" in dorm_res_cols:
+						conn.execute(
+							"UPDATE dorm_residents SET class_name=? WHERE student_id IN (SELECT id FROM students WHERE class_id=?)",
+							(new_c, cid),
+						)
 				except Exception:
 					pass
 
@@ -3163,6 +3226,8 @@ def perform_factory_reset() -> tuple[bool, str]:
 			"vital_reference",
 			"cafeteria_dish_ingredients",
 			"cafeteria_dishes",
+			"cafeteria_food_library_cache",
+			"care_plan_templates",
 			"medication_prospectus",
 		]
 
@@ -3257,13 +3322,28 @@ def transfer_students_from_year(src_year_id: int, student_ids: list[int], target
 	cur_pdir.mkdir(parents=True, exist_ok=True)
 
 	transferred_count = 0
+	transferred_dest_ids: list[int] = []
 	src_conn = sqlite3.connect(src_db_path)
 	src_conn.row_factory = sqlite3.Row
 	try:
+		src_has_dp = bool(
+			src_conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='diabetes_profiles'").fetchone()
+		)
 		with connect_db() as cur_conn:
 			classes_cache: dict[str, int] = {}
 			for r in cur_conn.execute("SELECT id, name FROM classes").fetchall():
 				classes_cache[r["name"]] = r["id"]
+
+			dest_stu_cols = {r[1] for r in cur_conn.execute("PRAGMA table_info(students)").fetchall()}
+			dest_hp_cols = {r[1] for r in cur_conn.execute("PRAGMA table_info(health_profiles)").fetchall()}
+			dest_has_dp = bool(
+				cur_conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='diabetes_profiles'").fetchone()
+			)
+			dest_dp_cols = (
+				{r[1] for r in cur_conn.execute("PRAGMA table_info(diabetes_profiles)").fetchall()}
+				if dest_has_dp
+				else set()
+			)
 
 			for sid in student_ids:
 				srow = src_conn.execute(
@@ -3273,6 +3353,7 @@ def transfer_students_from_year(src_year_id: int, student_ids: list[int], target
 				if not srow:
 					continue
 
+				srow_keys = set(srow.keys())
 				c_name = srow["class_name"]
 				if target_class_id:
 					final_class_id = target_class_id
@@ -3282,23 +3363,106 @@ def transfer_students_from_year(src_year_id: int, student_ids: list[int], target
 						classes_cache[c_name] = cur.lastrowid
 					final_class_id = classes_cache[c_name]
 
-				cur_conn.execute(
-					"""INSERT OR REPLACE INTO students(
-						id, class_id, person_type, student_no, full_name, sex,
-						birth_date, guardian_name, guardian_phone, notes,
-						country, province, district, village
-					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-					(
-						srow["id"], final_class_id, srow["person_type"], srow["student_no"],
-						srow["full_name"], srow["sex"], srow["birth_date"],
-						srow["guardian_name"], srow["guardian_phone"], srow["notes"],
-						srow["country"], srow["province"], srow["district"], srow["village"]
-					)
-				)
+				full_nm = str(srow["full_name"] or "").strip()
+				stu_no = str(srow["student_no"] or "").strip()
+				b_date = str(srow["birth_date"] or "").strip()
+				has_dis_val = int(srow["has_disability"] or 0) if "has_disability" in srow_keys else 0
+
+				# Hedef yılda aynı kişinin mevcut kaydını güvenli anahtarla ara (farklı öğrencinin id'sini ASLA ezme)
+				existing_dest = None
+				if stu_no:
+					existing_dest = cur_conn.execute(
+						"""SELECT id FROM students
+						   WHERE LOWER(TRIM(full_name)) = LOWER(TRIM(?))
+						     AND TRIM(COALESCE(student_no, '')) = TRIM(?)
+						   LIMIT 1""",
+						(full_nm, stu_no),
+					).fetchone()
+				if existing_dest is None and b_date:
+					existing_dest = cur_conn.execute(
+						"""SELECT id FROM students
+						   WHERE LOWER(TRIM(full_name)) = LOWER(TRIM(?))
+						     AND TRIM(COALESCE(birth_date, '')) = TRIM(?)
+						   LIMIT 1""",
+						(full_nm, b_date),
+					).fetchone()
+				if existing_dest is None and not stu_no and not b_date:
+					existing_dest = cur_conn.execute(
+						"""SELECT id FROM students
+						   WHERE LOWER(TRIM(full_name)) = LOWER(TRIM(?))
+						     AND class_id = ?
+						   LIMIT 1""",
+						(full_nm, final_class_id),
+					).fetchone()
+
+				if existing_dest is not None:
+					dest_sid = int(existing_dest["id"])
+					if "has_disability" in dest_stu_cols:
+						cur_conn.execute(
+							"""UPDATE students SET
+								class_id=?, person_type=?, student_no=?, full_name=?, sex=?,
+								birth_date=?, guardian_name=?, guardian_phone=?, notes=?,
+								country=?, province=?, district=?, village=?, has_disability=?
+							   WHERE id=?""",
+							(
+								final_class_id, srow["person_type"], srow["student_no"],
+								srow["full_name"], srow["sex"], srow["birth_date"],
+								srow["guardian_name"], srow["guardian_phone"], srow["notes"],
+								srow["country"], srow["province"], srow["district"], srow["village"],
+								has_dis_val, dest_sid,
+							),
+						)
+					else:
+						cur_conn.execute(
+							"""UPDATE students SET
+								class_id=?, person_type=?, student_no=?, full_name=?, sex=?,
+								birth_date=?, guardian_name=?, guardian_phone=?, notes=?,
+								country=?, province=?, district=?, village=?
+							   WHERE id=?""",
+							(
+								final_class_id, srow["person_type"], srow["student_no"],
+								srow["full_name"], srow["sex"], srow["birth_date"],
+								srow["guardian_name"], srow["guardian_phone"], srow["notes"],
+								srow["country"], srow["province"], srow["district"], srow["village"],
+								dest_sid,
+							),
+						)
+				else:
+					if "has_disability" in dest_stu_cols:
+						ins_cur = cur_conn.execute(
+							"""INSERT INTO students(
+								class_id, person_type, student_no, full_name, sex,
+								birth_date, guardian_name, guardian_phone, notes,
+								country, province, district, village, has_disability
+							) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+							(
+								final_class_id, srow["person_type"], srow["student_no"],
+								srow["full_name"], srow["sex"], srow["birth_date"],
+								srow["guardian_name"], srow["guardian_phone"], srow["notes"],
+								srow["country"], srow["province"], srow["district"], srow["village"],
+								has_dis_val,
+							),
+						)
+					else:
+						ins_cur = cur_conn.execute(
+							"""INSERT INTO students(
+								class_id, person_type, student_no, full_name, sex,
+								birth_date, guardian_name, guardian_phone, notes,
+								country, province, district, village
+							) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+							(
+								final_class_id, srow["person_type"], srow["student_no"],
+								srow["full_name"], srow["sex"], srow["birth_date"],
+								srow["guardian_name"], srow["guardian_phone"], srow["notes"],
+								srow["country"], srow["province"], srow["district"], srow["village"],
+							),
+						)
+					dest_sid = int(ins_cur.lastrowid)
 
 				hp = src_conn.execute("SELECT * FROM health_profiles WHERE student_id=?", (sid,)).fetchone()
 				if hp:
-					hp_dict = dict(hp)
+					hp_dict = {k: v for k, v in dict(hp).items() if k in dest_hp_cols}
+					hp_dict["student_id"] = dest_sid
 					cols = list(hp_dict.keys())
 					placeholders = ", ".join(["?"] * len(cols))
 					col_names = ", ".join(cols)
@@ -3307,17 +3471,30 @@ def transfer_students_from_year(src_year_id: int, student_ids: list[int], target
 						list(hp_dict.values())
 					)
 
-				if src_kisi_dir.exists():
-					for f in src_kisi_dir.glob(f"kisi_{int(sid):04d}_*.json"):
-						try:
-							(cur_pdir / f.name).write_bytes(f.read_bytes())
-						except Exception:
-							pass
+				if src_has_dp and dest_has_dp:
+					dp = src_conn.execute("SELECT * FROM diabetes_profiles WHERE student_id=?", (sid,)).fetchone()
+					if dp:
+						dp_dict = {k: v for k, v in dict(dp).items() if k in dest_dp_cols}
+						dp_dict["student_id"] = dest_sid
+						dp_cols = list(dp_dict.keys())
+						dp_ph = ", ".join(["?"] * len(dp_cols))
+						cur_conn.execute(
+							f"INSERT OR REPLACE INTO diabetes_profiles({', '.join(dp_cols)}) VALUES ({dp_ph})",
+							list(dp_dict.values()),
+						)
 
+				transferred_dest_ids.append(dest_sid)
 				transferred_count += 1
 	finally:
 		src_conn.close()
 
+	for d_sid in transferred_dest_ids:
+		try:
+			save_person_data_file(d_sid)
+		except Exception:
+			pass
+
+	clear_all_data_caches()
 	return transferred_count
 
 
@@ -3497,7 +3674,8 @@ def save_person_data_file(person_id: int) -> Path | None:
 		stu = connection.execute(
 			"""SELECT s.id, s.person_type, c.name AS class_name, s.student_no, s.full_name,
 					  s.sex, s.birth_date, s.guardian_name, s.guardian_phone, s.notes,
-					  s.country, s.province, s.district, s.village
+					  s.country, s.province, s.district, s.village,
+					  COALESCE(s.has_disability, 0) AS has_disability
 			   FROM students s JOIN classes c ON c.id = s.class_id WHERE s.id = ?""",
 			(int(person_id),),
 		).fetchone()
@@ -3624,6 +3802,93 @@ def save_person_data_file(person_id: int) -> Path | None:
 			).fetchall()
 		]
 
+		existing_tbls = {
+			str(r[0])
+			for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+		}
+
+		omaha_care_plans: list[dict[str, Any]] = []
+		if "omaha_care_plans" in existing_tbls:
+			raw_om_plans = connection.execute(
+				"""SELECT id, visit_id, domain_code, domain_name, problem_code, problem_name,
+						  scope_modifier, status_modifier, signs_selected_json, signs_custom_json,
+						  clinical_summary, plan_status, reviewed_by, created_at, updated_at
+				   FROM omaha_care_plans WHERE student_id = ?
+				   ORDER BY created_at DESC, id DESC""",
+				(int(person_id),),
+			).fetchall()
+			has_om_int = "omaha_plan_interventions" in existing_tbls
+			has_om_ev = "omaha_plan_evaluations" in existing_tbls
+			for om_r in raw_om_plans:
+				om_d = dict(om_r)
+				om_pid = int(om_r["id"])
+				om_d["interventions"] = (
+					[
+						dict(ir)
+						for ir in connection.execute(
+							"""SELECT category, target_code, target_name, custom_detail, is_custom, sort_order
+							   FROM omaha_plan_interventions WHERE plan_id = ?
+							   ORDER BY sort_order ASC, id ASC""",
+							(om_pid,),
+						).fetchall()
+					]
+					if has_om_int
+					else []
+				)
+				om_d["evaluations"] = (
+					[
+						dict(er)
+						for er in connection.execute(
+							"""SELECT eval_stage, eval_date, knowledge_score, behavior_score, status_score, eval_note, evaluated_by
+							   FROM omaha_plan_evaluations WHERE plan_id = ?
+							   ORDER BY id ASC""",
+							(om_pid,),
+						).fetchall()
+					]
+					if has_om_ev
+					else []
+				)
+				omaha_care_plans.append(om_d)
+
+		custom_template_records: list[dict[str, Any]] = []
+		if "custom_template_records" in existing_tbls:
+			custom_template_records = [
+				dict(r)
+				for r in connection.execute(
+					"""SELECT id, template_id, visit_id, template_title, schema_snapshot_json,
+							  field_values_json, extra_notes, record_status, reviewed_by, created_at, updated_at
+					   FROM custom_template_records WHERE student_id = ?
+					   ORDER BY created_at DESC, id DESC""",
+					(int(person_id),),
+				).fetchall()
+			]
+
+		diabetes_profile: dict[str, Any] = {}
+		if "diabetes_profiles" in existing_tbls:
+			dp_row = connection.execute(
+				"SELECT * FROM diabetes_profiles WHERE student_id = ?",
+				(int(person_id),),
+			).fetchone()
+			if dp_row:
+				diabetes_profile = dict(dp_row)
+
+		insulin_bolus_logs: list[dict[str, Any]] = []
+		if "insulin_bolus_logs" in existing_tbls:
+			insulin_bolus_logs = [
+				dict(r)
+				for r in connection.execute(
+					"""SELECT log_date, log_time, meal_type, bg_mg_dl, ketone_status,
+							  menu_carbs_g, menu_consumed_pct, extra_foods_json, extra_carbs_g,
+							  total_carbs_g, activity_level, activity_duration_min, activity_reduction_pct,
+							  icr_used, isf_used, iob_units, carb_dose_units, correction_dose_units,
+							  calculated_dose_units, applied_dose_units, injection_site, meal_summary,
+							  ai_commentary, administered_by, notes, created_at
+					   FROM insulin_bolus_logs WHERE student_id = ?
+					   ORDER BY log_date DESC, log_time DESC, id DESC""",
+					(int(person_id),),
+				).fetchall()
+			]
+
 	target_path = get_person_data_file_path(int(person_id), stu["full_name"])
 	for old_file in pdir.glob(f"kisi_{int(person_id):04d}_*.json"):
 		if old_file != target_path:
@@ -3645,6 +3910,10 @@ def save_person_data_file(person_id: int) -> Path | None:
 		"vaccinations": vaccinations,
 		"lab_results": lab_results,
 		"care_plans": care_plans,
+		"omaha_care_plans": omaha_care_plans,
+		"custom_template_records": custom_template_records,
+		"diabetes_profile": diabetes_profile,
+		"insulin_bolus_logs": insulin_bolus_logs,
 		"medications": medications,
 		"seizure_logs": seizure_logs,
 		"isolation_records": isolation_records,
@@ -4112,6 +4381,11 @@ def apply_person_data_file_to_db(person_id: int, data: dict) -> None:
 					if cid_row:
 						connection.execute("UPDATE students SET class_id=? WHERE id=?", (cid_row["id"], pid))
 			if prof:
+				prof_dis_flag = (
+					_safe_flag_int(prof.get("has_disability"), 0)
+					if "has_disability" in prof and prof.get("has_disability") is not None
+					else None
+				)
 				connection.execute(
 					"""UPDATE students SET
 						 student_no=COALESCE(?, student_no),
@@ -4123,7 +4397,8 @@ def apply_person_data_file_to_db(person_id: int, data: dict) -> None:
 						 country=COALESCE(?, country),
 						 province=COALESCE(?, province),
 						 district=COALESCE(?, district),
-						 village=?
+						 village=?,
+						 has_disability=COALESCE(?, has_disability)
 					   WHERE id=?""",
 					(
 						_safe_str(prof.get("student_no")),
@@ -4136,6 +4411,7 @@ def apply_person_data_file_to_db(person_id: int, data: dict) -> None:
 						_safe_str(prof.get("province")),
 						_safe_str(prof.get("district")),
 						_safe_str(prof.get("village")),
+						prof_dis_flag,
 						pid,
 					),
 				)
@@ -4290,6 +4566,303 @@ def apply_person_data_file_to_db(person_id: int, data: dict) -> None:
 						) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
 						prepared_isolation_records,
 					)
+
+			if "care_plans" in data and data["care_plans"] is not None:
+				if not isinstance(data["care_plans"], list):
+					raise ValueError("'care_plans' alanı liste biçiminde olmalıdır.")
+				connection.execute("DELETE FROM care_plans WHERE student_id=?", (pid,))
+				for idx_cp, cp_rec in enumerate(data["care_plans"], start=1):
+					if not isinstance(cp_rec, dict):
+						raise ValueError(f"Bakım planı #{idx_cp} geçerli biçimde değil.")
+					diag_txt = _safe_str(cp_rec.get("nursing_diagnosis"))
+					if not diag_txt and not _safe_str(cp_rec.get("interventions")):
+						continue
+					cp_dt = _safe_iso_datetime(cp_rec.get("created_at"), now_iso, f"Bakım planı #{idx_cp} tarihi")
+					connection.execute(
+						"""INSERT INTO care_plans(
+							student_id, created_at, reviewed_by, nursing_diagnosis, observed_facts,
+							goals, interventions, monitoring, escalation, status
+						) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+						(
+							pid,
+							cp_dt,
+							_safe_str(cp_rec.get("reviewed_by")),
+							diag_txt or "Hemşirelik Bakım Planı",
+							_safe_str(cp_rec.get("observed_facts")),
+							_safe_str(cp_rec.get("goals")),
+							_safe_str(cp_rec.get("interventions")),
+							_safe_str(cp_rec.get("monitoring")),
+							_safe_str(cp_rec.get("escalation")),
+							_safe_str(cp_rec.get("status")) or "Aktif - İzlemde",
+						),
+					)
+
+			if ("omaha_care_plans" in data and data["omaha_care_plans"] is not None) or (
+				"custom_template_records" in data and data["custom_template_records"] is not None
+			):
+				ocare.ensure_omaha_and_template_tables(connection)
+				valid_visit_ids = {
+					int(r[0])
+					for r in connection.execute("SELECT id FROM visits WHERE student_id=?", (pid,)).fetchall()
+				}
+				valid_tpl_ids = {
+					int(r[0])
+					for r in connection.execute("SELECT id FROM care_plan_templates").fetchall()
+				}
+				tpl_id_by_title = {
+					str(r[1]).strip().lower(): int(r[0])
+					for r in connection.execute("SELECT id, title FROM care_plan_templates").fetchall()
+					if r[1]
+				}
+
+				if "omaha_care_plans" in data and data["omaha_care_plans"] is not None:
+					if not isinstance(data["omaha_care_plans"], list):
+						raise ValueError("'omaha_care_plans' alanı liste biçiminde olmalıdır.")
+					connection.execute("DELETE FROM omaha_care_plans WHERE student_id=?", (pid,))
+					for idx_om, om_rec in enumerate(data["omaha_care_plans"], start=1):
+						if not isinstance(om_rec, dict):
+							raise ValueError(f"Omaha bakım planı #{idx_om} geçerli biçimde değil.")
+						p_code = str(om_rec.get("problem_code") or "").strip().zfill(2)
+						prob_meta = ocare.OMAHA_PROBLEMS_BY_CODE.get(p_code)
+						dom_code = _safe_str(om_rec.get("domain_code")) or (prob_meta["domain_code"] if prob_meta else "III")
+						dom_name = _safe_str(om_rec.get("domain_name")) or (prob_meta["domain_name"] if prob_meta else "Fizyolojik Alan")
+						prob_name = _safe_str(om_rec.get("problem_name")) or (prob_meta["name"] if prob_meta else "")
+						if not prob_name:
+							continue
+						raw_vid = _safe_int(om_rec.get("visit_id"), None)
+						eff_vid = raw_vid if (raw_vid is not None and raw_vid in valid_visit_ids) else None
+						raw_sel_s = om_rec.get("signs_selected_json")
+						if isinstance(raw_sel_s, list):
+							sel_signs_json = json.dumps(raw_sel_s, ensure_ascii=False)
+						elif isinstance(raw_sel_s, str) and raw_sel_s.strip():
+							sel_signs_json = raw_sel_s
+						else:
+							sel_signs_json = json.dumps(om_rec.get("signs_selected") or [], ensure_ascii=False)
+						raw_cus_s = om_rec.get("signs_custom_json")
+						if isinstance(raw_cus_s, list):
+							cus_signs_json = json.dumps(raw_cus_s, ensure_ascii=False)
+						elif isinstance(raw_cus_s, str) and raw_cus_s.strip():
+							cus_signs_json = raw_cus_s
+						else:
+							cus_signs_json = json.dumps(om_rec.get("signs_custom") or [], ensure_ascii=False)
+						om_created = _safe_iso_datetime(om_rec.get("created_at"), now_iso, f"Omaha planı #{idx_om} oluşturulma")
+						om_updated = _safe_iso_datetime(om_rec.get("updated_at"), om_created, f"Omaha planı #{idx_om} güncelleme")
+						cur_om = connection.execute(
+							"""INSERT INTO omaha_care_plans(
+								student_id, visit_id, domain_code, domain_name, problem_code, problem_name,
+								scope_modifier, status_modifier, signs_selected_json, signs_custom_json,
+								clinical_summary, plan_status, reviewed_by, created_at, updated_at
+							) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+							(
+								pid,
+								eff_vid,
+								dom_code,
+								dom_name,
+								p_code,
+								prob_name,
+								_safe_str(om_rec.get("scope_modifier")) or "Birey",
+								_safe_str(om_rec.get("status_modifier")) or "Mevcut",
+								sel_signs_json,
+								cus_signs_json,
+								_safe_str(om_rec.get("clinical_summary")) or "",
+								_safe_str(om_rec.get("plan_status")) or "Aktif - İzlemde",
+								_safe_str(om_rec.get("reviewed_by")) or "",
+								om_created,
+								om_updated,
+							),
+						)
+						new_om_id = int(cur_om.lastrowid)
+						for s_ord, int_rec in enumerate(om_rec.get("interventions") or []):
+							if not isinstance(int_rec, dict):
+								continue
+							t_nm = _safe_str(int_rec.get("target_name"))
+							cat_nm = _safe_str(int_rec.get("category"))
+							if not t_nm or not cat_nm:
+								continue
+							connection.execute(
+								"""INSERT INTO omaha_plan_interventions(
+									plan_id, category, target_code, target_name, custom_detail, is_custom, sort_order
+								) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+								(
+									new_om_id,
+									cat_nm,
+									_safe_str(int_rec.get("target_code")) or "",
+									t_nm,
+									_safe_str(int_rec.get("custom_detail")) or "",
+									_safe_flag_int(int_rec.get("is_custom"), 0),
+									_safe_int(int_rec.get("sort_order"), s_ord) or 0,
+								),
+							)
+						for ev_rec in (om_rec.get("evaluations") or []):
+							if not isinstance(ev_rec, dict):
+								continue
+							ev_dt = _safe_iso_date(ev_rec.get("eval_date"), today_iso, f"Omaha değerlendirme tarihi")
+							connection.execute(
+								"""INSERT INTO omaha_plan_evaluations(
+									plan_id, eval_stage, eval_date, knowledge_score, behavior_score, status_score, eval_note, evaluated_by
+								) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+								(
+									new_om_id,
+									_safe_str(ev_rec.get("eval_stage")) or "Giriş",
+									ev_dt,
+									ocare.clamp_bdd_score(ev_rec.get("knowledge_score"), 3),
+									ocare.clamp_bdd_score(ev_rec.get("behavior_score"), 3),
+									ocare.clamp_bdd_score(ev_rec.get("status_score"), 3),
+									_safe_str(ev_rec.get("eval_note")) or "",
+									_safe_str(ev_rec.get("evaluated_by")) or "",
+								),
+							)
+
+				if "custom_template_records" in data and data["custom_template_records"] is not None:
+					if not isinstance(data["custom_template_records"], list):
+						raise ValueError("'custom_template_records' alanı liste biçiminde olmalıdır.")
+					connection.execute("DELETE FROM custom_template_records WHERE student_id=?", (pid,))
+					for idx_ct, ct_rec in enumerate(data["custom_template_records"], start=1):
+						if not isinstance(ct_rec, dict):
+							raise ValueError(f"Özel şablon kaydı #{idx_ct} geçerli biçimde değil.")
+						t_title = _safe_str(ct_rec.get("template_title"))
+						if not t_title:
+							continue
+						raw_tid = _safe_int(ct_rec.get("template_id"), None)
+						if raw_tid is not None and raw_tid in valid_tpl_ids:
+							eff_tid: int | None = raw_tid
+						else:
+							eff_tid = tpl_id_by_title.get(t_title.strip().lower())
+						raw_cvid = _safe_int(ct_rec.get("visit_id"), None)
+						eff_cvid = raw_cvid if (raw_cvid is not None and raw_cvid in valid_visit_ids) else None
+						raw_snap = ct_rec.get("schema_snapshot_json")
+						snap_json = (
+							raw_snap
+							if isinstance(raw_snap, str) and raw_snap.strip()
+							else json.dumps(ct_rec.get("schema_snapshot") or [], ensure_ascii=False)
+						)
+						raw_fvals = ct_rec.get("field_values_json")
+						fvals_json = (
+							raw_fvals
+							if isinstance(raw_fvals, str) and raw_fvals.strip()
+							else json.dumps(ct_rec.get("field_values") or {}, ensure_ascii=False)
+						)
+						ct_created = _safe_iso_datetime(ct_rec.get("created_at"), now_iso, f"Şablon kaydı #{idx_ct} oluşturulma")
+						ct_updated = _safe_iso_datetime(ct_rec.get("updated_at"), ct_created, f"Şablon kaydı #{idx_ct} güncelleme")
+						connection.execute(
+							"""INSERT INTO custom_template_records(
+								student_id, template_id, visit_id, template_title, schema_snapshot_json,
+								field_values_json, extra_notes, record_status, reviewed_by, created_at, updated_at
+							) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+							(
+								pid,
+								eff_tid,
+								eff_cvid,
+								t_title,
+								snap_json,
+								fvals_json,
+								_safe_str(ct_rec.get("extra_notes")) or "",
+								_safe_str(ct_rec.get("record_status")) or "Aktif - İzlemde",
+								_safe_str(ct_rec.get("reviewed_by")) or "",
+								ct_created,
+								ct_updated,
+							),
+						)
+
+			if ("diabetes_profile" in data and data["diabetes_profile"] is not None) or (
+				"insulin_bolus_logs" in data and data["insulin_bolus_logs"] is not None
+			):
+				idm.ensure_diabetes_tables(connection)
+				if "diabetes_profile" in data and data["diabetes_profile"] is not None:
+					raw_dp = data["diabetes_profile"]
+					if not isinstance(raw_dp, dict):
+						raise ValueError("'diabetes_profile' alanı nesne (dict) biçiminde olmalıdır.")
+					connection.execute("DELETE FROM diabetes_profiles WHERE student_id=?", (pid,))
+					if raw_dp:
+						def_dp = idm.default_diabetes_profile(pid)
+						connection.execute(
+							"""INSERT INTO diabetes_profiles(
+								student_id, is_diabetic, diabetes_type, insulin_brand, basal_insulin,
+								delivery_method, pen_increment, icr_breakfast, icr_lunch, icr_snack,
+								isf, target_bg, correction_threshold, hypo_threshold, hyper_ketone_threshold,
+								insulin_duration_hours, tdd_units, max_single_bolus, cgm_device,
+								glucagon_location, physician_name, emergency_protocol, updated_at
+							) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+							(
+								pid,
+								_safe_flag_int(raw_dp.get("is_diabetic"), 1),
+								_safe_str(raw_dp.get("diabetes_type")) or def_dp["diabetes_type"],
+								_safe_str(raw_dp.get("insulin_brand")) or def_dp["insulin_brand"],
+								_safe_str(raw_dp.get("basal_insulin")) or "",
+								_safe_str(raw_dp.get("delivery_method")) or def_dp["delivery_method"],
+								_safe_float(raw_dp.get("pen_increment"), "Kalem artışı", positive_only=True) or def_dp["pen_increment"],
+								_safe_float(raw_dp.get("icr_breakfast"), "ICR kahvaltı", positive_only=True) or def_dp["icr_breakfast"],
+								_safe_float(raw_dp.get("icr_lunch"), "ICR öğle", positive_only=True) or def_dp["icr_lunch"],
+								_safe_float(raw_dp.get("icr_snack"), "ICR ara öğün", positive_only=True) or def_dp["icr_snack"],
+								_safe_float(raw_dp.get("isf"), "ISF", positive_only=True) or def_dp["isf"],
+								_safe_float(raw_dp.get("target_bg"), "Hedef KŞ", positive_only=True) or def_dp["target_bg"],
+								_safe_float(raw_dp.get("correction_threshold"), "Düzeltme eşiği", positive_only=True) or def_dp["correction_threshold"],
+								_safe_float(raw_dp.get("hypo_threshold"), "Hipo eşiği", positive_only=True) or def_dp["hypo_threshold"],
+								_safe_float(raw_dp.get("hyper_ketone_threshold"), "Keton eşiği", positive_only=True) or def_dp["hyper_ketone_threshold"],
+								_safe_float(raw_dp.get("insulin_duration_hours"), "Etkili süre", positive_only=True) or def_dp["insulin_duration_hours"],
+								_safe_float(raw_dp.get("tdd_units"), "TDD") or 0.0,
+								_safe_float(raw_dp.get("max_single_bolus"), "Maksimum bolus", positive_only=True) or def_dp["max_single_bolus"],
+								_safe_str(raw_dp.get("cgm_device")) or "",
+								_safe_str(raw_dp.get("glucagon_location")) or "",
+								_safe_str(raw_dp.get("physician_name")) or "",
+								_safe_str(raw_dp.get("emergency_protocol")) or "",
+								_safe_iso_datetime(raw_dp.get("updated_at"), now_iso, "Diyabet profili güncelleme"),
+							),
+						)
+				if "insulin_bolus_logs" in data and data["insulin_bolus_logs"] is not None:
+					if not isinstance(data["insulin_bolus_logs"], list):
+						raise ValueError("'insulin_bolus_logs' alanı liste biçiminde olmalıdır.")
+					connection.execute("DELETE FROM insulin_bolus_logs WHERE student_id=?", (pid,))
+					for idx_bl, bl_rec in enumerate(data["insulin_bolus_logs"], start=1):
+						if not isinstance(bl_rec, dict):
+							raise ValueError(f"İnsülin bolus kaydı #{idx_bl} geçerli biçimde değil.")
+						bl_date = _safe_iso_date(bl_rec.get("log_date"), today_iso, f"Bolus #{idx_bl} tarihi")
+						bl_time = _safe_time(bl_rec.get("log_time"), "12:00")
+						raw_exf = bl_rec.get("extra_foods_json")
+						exf_json = (
+							raw_exf
+							if isinstance(raw_exf, str) and raw_exf.strip()
+							else json.dumps(bl_rec.get("extra_foods") or [], ensure_ascii=False)
+						)
+						connection.execute(
+							"""INSERT INTO insulin_bolus_logs(
+								student_id, log_date, log_time, meal_type, bg_mg_dl, ketone_status,
+								menu_carbs_g, menu_consumed_pct, extra_foods_json, extra_carbs_g,
+								total_carbs_g, activity_level, activity_duration_min, activity_reduction_pct,
+								icr_used, isf_used, iob_units, carb_dose_units, correction_dose_units,
+								calculated_dose_units, applied_dose_units, injection_site, meal_summary,
+								ai_commentary, administered_by, notes, created_at
+							) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+							(
+								pid,
+								bl_date,
+								bl_time,
+								_safe_str(bl_rec.get("meal_type")) or "Öğle Yemeği",
+								_safe_float(bl_rec.get("bg_mg_dl"), "Bolus KŞ"),
+								_safe_str(bl_rec.get("ketone_status")) or "",
+								_safe_float(bl_rec.get("menu_carbs_g"), "Menü KH") or 0.0,
+								_safe_float(bl_rec.get("menu_consumed_pct"), "Tüketim %") if bl_rec.get("menu_consumed_pct") is not None else 100.0,
+								exf_json,
+								_safe_float(bl_rec.get("extra_carbs_g"), "Ek KH") or 0.0,
+								_safe_float(bl_rec.get("total_carbs_g"), "Toplam KH") or 0.0,
+								_safe_str(bl_rec.get("activity_level")) or "Yok / Normal Sınıf Dersi",
+								_safe_int(bl_rec.get("activity_duration_min"), 0) or 0,
+								_safe_float(bl_rec.get("activity_reduction_pct"), "Aktivite azaltım %") or 0.0,
+								_safe_float(bl_rec.get("icr_used"), "ICR", positive_only=True) or 15.0,
+								_safe_float(bl_rec.get("isf_used"), "ISF", positive_only=True) or 50.0,
+								_safe_float(bl_rec.get("iob_units"), "IOB") or 0.0,
+								_safe_float(bl_rec.get("carb_dose_units"), "KH dozu") or 0.0,
+								_safe_float(bl_rec.get("correction_dose_units"), "Düzeltme dozu") or 0.0,
+								_safe_float(bl_rec.get("calculated_dose_units"), "Hesaplanan doz") or 0.0,
+								_safe_float(bl_rec.get("applied_dose_units"), "Uygulanan doz") or 0.0,
+								_safe_str(bl_rec.get("injection_site")) or "",
+								_safe_str(bl_rec.get("meal_summary")) or "",
+								_safe_str(bl_rec.get("ai_commentary")) or "",
+								_safe_str(bl_rec.get("administered_by")) or "",
+								_safe_str(bl_rec.get("notes")) or "",
+								_safe_iso_datetime(bl_rec.get("created_at"), now_iso, f"Bolus #{idx_bl} oluşturulma"),
+							),
+						)
 		except Exception:
 			connection.rollback()
 			raise
@@ -8635,12 +9208,24 @@ def get_lms_row(indicator: str, sex: str, months: int) -> dict | None:
 	norm_sex = normalize_sex(sex) or (str(sex).strip().upper() if sex else "")
 	_ensure_lms_cache()
 	m_int = int(months)
+	if m_int < 0:
+		return None
 	if indicator == "head_circ" and m_int > 60:
 		m_int = 60
-	for candidate in (m_int, m_int - 1, m_int + 1):
-		hit = _LMS_CACHE.get((indicator, norm_sex, int(candidate)))
-		if hit is not None:
-			return hit
+	exact_hit = _LMS_CACHE.get((indicator, norm_sex, m_int))
+	if exact_hit is not None:
+		return exact_hit
+	max_ref_m = max(
+		(k[2] for k in _LMS_CACHE if k[0] == indicator and k[1] == norm_sex),
+		default=-1,
+	)
+	if max_ref_m < 0 or m_int > max_ref_m:
+		return None
+	for candidate in (m_int - 1, m_int + 1):
+		if 0 <= candidate <= max_ref_m:
+			hit = _LMS_CACHE.get((indicator, norm_sex, int(candidate)))
+			if hit is not None:
+				return hit
 	return None
 
 
@@ -8702,9 +9287,12 @@ def evaluate_measurement(value: float | None, indicator: str, sex: str | None, m
 
 
 def get_lms_value_at_z(l: float, m: float, s: float, z: float) -> float:
-	if l == 0:
-		return m * math.exp(s * z)
-	return m * ((1.0 + l * s * z) ** (1.0 / l))
+	if abs(l) < 1e-9:
+		return float(m * math.exp(s * z))
+	base = 1.0 + l * s * z
+	if base <= 1e-6:
+		base = 1e-6
+	return float(m * (base ** (1.0 / l)))
 
 
 def get_percentile_band(pct: float) -> str:

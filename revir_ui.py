@@ -983,6 +983,7 @@ class _AppSession:
 		self.cmd_exec_handler: Callable | None = None
 		self.media_player_config: dict[str, Any] = {"visible": False}
 		self.media_player_handler: Callable | None = None
+		self.pending_toasts: list[dict[str, str]] = []
 
 	@property
 	def active_dialog(self) -> _ActiveDialog | None:
@@ -1781,6 +1782,15 @@ class _UIContainer:
 
 	def error(self, body: Any) -> None:
 		self._alert("error", "❌", body)
+
+	def toast(self, body: Any, *, icon: str | None = None, kind: str = "") -> None:
+		txt = str(body or "").strip()
+		if not txt:
+			return
+		if icon and not txt.startswith(str(icon)):
+			txt = f"{icon} {txt}"
+		ctx = _get_ctx()
+		ctx.session.pending_toasts.append({"text": txt, "kind": str(kind or "")})
 
 	def metric(self, label: str, value: Any, delta: Any = None, *, delta_color: str = "normal", help: str | None = None) -> None:
 		if self._target_list is not None or self._is_sidebar:
@@ -3119,6 +3129,7 @@ success = _root.success
 info = _root.info
 warning = _root.warning
 error = _root.error
+toast = _root.toast
 metric = _root.metric
 progress = _root.progress
 balloons = _root.balloons
@@ -3442,6 +3453,9 @@ def _execute_render_cycle(app_fn: Callable[[], None], session: _AppSession, payl
 				f'<div class="revir-alert-body"><strong>Çalışma Zamanı Hatası</strong><pre class="revir-code">{html_lib.escape(error_trace)}</pre></div></div>'
 			)
 
+		queued_toasts = list(session.pending_toasts)
+		session.pending_toasts.clear()
+
 		result = {
 			"title": session.page_title,
 			"active_page": str(session.session_state.get("main_menu_page") or ""),
@@ -3455,6 +3469,7 @@ def _execute_render_cycle(app_fn: Callable[[], None], session: _AppSession, payl
 			"dialog_depth": len(session.dialog_stack),
 			"sidebar_collapsed": session.sidebar_collapsed,
 			"balloons": last_ctx.balloons_triggered,
+			"toasts": queued_toasts,
 			"styles_html": "\n".join(last_ctx.styles_parts),
 			"scripts_html": "\n".join(last_ctx.scripts_parts),
 			"box_layout_enabled": session.box_layout_enabled,
@@ -5734,8 +5749,13 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 		if (window.__revirInitResizableTables) window.__revirInitResizableTables();
 		if (window.__revirInitBoxLayout) window.__revirInitBoxLayout();
 
-		// Konfeti animasyonu
+		// Konfeti animasyonu ve anlık bildirimler (toast)
 		if (data.balloons) launchConfetti();
+		if (Array.isArray(data.toasts) && data.toasts.length) {
+			data.toasts.forEach(function(t) {
+				if (t && t.text) showToast(t.text, t.kind || "");
+			});
+		}
 
 		// Yüzen Gemini sohbet butonu görünürlüğü ve alt başlığı
 		var fabBtn = document.getElementById("revir-fab-btn");
