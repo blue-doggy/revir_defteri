@@ -130,7 +130,7 @@ def render_symbol_badge(symbol_type: str, compact: bool = False) -> str:
 		return SVG_CRESCENT_MINI
 	if st == "half_day":
 		return (
-			'<span style="background:#ffedd5;color:#c2410c;border:1px solid #fdba74;'
+			'<span style="background:var(--status-orange-bg);color:var(--status-orange-text);border:1px solid var(--status-orange-border);'
 			'border-radius:4px;padding:0 4px;font-size:10px;font-weight:900;line-height:1.3;">½</span>'
 		)
 	if st == "exam":
@@ -2041,26 +2041,26 @@ def render_calendar_and_planning_page(
 	# Ay Özeti & Renk / Sembol Rehberi Şeridi
 	ui.markdown(
 		f"""<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;
-		padding:10px 14px;border-radius:12px;background:var(--bg-card);border:1px solid var(--line);margin:6px 0 12px 0;">
+		padding:10px 14px;border-radius:12px;background:var(--card-bg);border:1px solid var(--line);margin:6px 0 12px 0;">
 			<div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;">
 				<span style="font-size:15px;font-weight:800;color:var(--text-heading);">🗓️ {TR_MONTH_NAMES[view_month]} {view_year}</span>
-				<span style="font-size:12.5px;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;padding:3px 9px;border-radius:999px;font-weight:700;">
+				<span style="font-size:12.5px;background:var(--status-success-bg);color:var(--status-success-text);border:1px solid var(--status-success-border);padding:3px 9px;border-radius:999px;font-weight:700;">
 					🏢 Net İş Günü: {workdays_str} gün
 				</span>
-				<span style="font-size:12.5px;background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;padding:3px 9px;border-radius:999px;font-weight:700;">
+				<span style="font-size:12.5px;background:var(--status-neutral-bg);color:var(--status-neutral-text);border:1px solid var(--status-neutral-border);padding:3px 9px;border-radius:999px;font-weight:700;">
 					🏖️ Hafta Sonu: {weekend_days_count} gün
 				</span>
-				<span style="font-size:12.5px;background:#fef2f2;color:#dc2626;border:1px solid #fecaca;padding:3px 9px;border-radius:999px;font-weight:800;">
+				<span style="font-size:12.5px;background:var(--status-danger-bg);color:var(--status-danger-text);border:1px solid var(--status-danger-border);padding:3px 9px;border-radius:999px;font-weight:800;">
 					🇹🇷 Resmi Tatil: {civil_holiday_count} tam{f' · {half_day_count} yarım gün' if half_day_count else ''}{admin_badge_str}
 				</span>
-				<span style="font-size:12.5px;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;padding:3px 9px;border-radius:999px;font-weight:700;">
+				<span style="font-size:12.5px;background:var(--status-info-bg);color:var(--status-info-text);border:1px solid var(--status-info-border);padding:3px 9px;border-radius:999px;font-weight:700;">
 					📌 Kayıtlı Gün/Etkinlik: {total_events_count}
 				</span>
 			</div>
 			<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;font-size:11.5px;color:var(--text-muted);font-weight:600;">
-				<span><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#ffffff;border:1px solid #94a3b8;vertical-align:-1px;"></span> İş Günü</span>
-				<span><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#e2e8f0;border:1px solid #94a3b8;vertical-align:-1px;"></span> Hafta Sonu</span>
-				<span style="color:#dc2626;font-weight:800;"><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#fee2e2;border:1px solid #dc2626;vertical-align:-1px;"></span> Memur Tatili (Kırmızı)</span>
+				<span><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--card-bg);border:1px solid var(--line);vertical-align:-1px;"></span> İş Günü</span>
+				<span><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--status-neutral-bg);border:1px solid var(--status-neutral-border);vertical-align:-1px;"></span> Hafta Sonu</span>
+				<span style="color:var(--status-danger-text);font-weight:800;"><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--status-danger-bg);border:1px solid var(--status-danger-border);vertical-align:-1px;"></span> Memur Tatili (Kırmızı)</span>
 				<span>{SVG_TR_FLAG_MINI} Milli Bayram</span>
 				<span>{SVG_CRESCENT_MINI} Dini Bayram/Kandil</span>
 				<span><b>½</b> Yarım Gün</span>
@@ -2154,8 +2154,8 @@ def render_calendar_and_planning_page(
 			hdr_cols = ui.columns(7, gap="small")
 			for w_idx, w_short in enumerate(TR_WEEKDAY_SHORT):
 				is_wk = w_idx >= 5
-				hdr_bg = "#fee2e2" if w_idx == 6 else ("#e2e8f0" if is_wk else "var(--bg-card)")
-				hdr_fg = "#dc2626" if w_idx == 6 else ("#334155" if is_wk else "var(--text-heading)")
+				hdr_bg = "var(--status-danger-bg)" if w_idx == 6 else ("var(--status-neutral-bg)" if is_wk else "var(--card-bg)")
+				hdr_fg = "var(--status-danger-text)" if w_idx == 6 else ("var(--status-neutral-text)" if is_wk else "var(--text-heading)")
 				with hdr_cols[w_idx]:
 					ui.markdown(
 						f"""<div style="text-align:center;padding:5px 3px;border-radius:8px;background:{hdr_bg};
@@ -2200,35 +2200,35 @@ def render_calendar_and_planning_page(
 						has_prof = any(e.get("symbol_type") == "profession" or e.get("category") in ("meslek_gunu", "belirli_gun") for e in cell_events) or bool(sp_builtin)
 
 						if has_full_holiday:
-							cell_bg = "linear-gradient(180deg, #fef2f2 0%, #fee2e2 100%)"
-							cell_border = "2.5px solid #dc2626" if is_selected else "1.5px solid #fca5a5"
-							num_color = "#dc2626"
+							cell_bg = "var(--status-danger-bg)"
+							cell_border = "2.5px solid #dc2626" if is_selected else "1.5px solid var(--status-danger-border)"
+							num_color = "var(--status-danger-text)"
 							status_tag = '<span style="font-size:9px;font-weight:800;color:#ffffff;background:#dc2626;padding:1px 4px;border-radius:4px;">TATİL</span>'
 						elif has_half_day and is_weekend:
-							cell_bg = "linear-gradient(180deg, #fef2f2 0%, #fee2e2 100%)"
-							cell_border = "2.5px solid #dc2626" if is_selected else "1.5px solid #fca5a5"
-							num_color = "#dc2626"
-							status_tag = '<span style="font-size:8.5px;font-weight:800;color:#b91c1c;background:#fecaca;padding:1px 4px;border-radius:4px;">ARİFE · TATİL</span>'
+							cell_bg = "var(--status-danger-bg)"
+							cell_border = "2.5px solid #dc2626" if is_selected else "1.5px solid var(--status-danger-border)"
+							num_color = "var(--status-danger-text)"
+							status_tag = '<span style="font-size:8.5px;font-weight:800;color:var(--status-danger-text);background:var(--status-danger-bg);border:1px solid var(--status-danger-border);padding:1px 4px;border-radius:4px;">ARİFE · TATİL</span>'
 						elif has_half_day:
-							cell_bg = "linear-gradient(180deg, #fff7ed 0%, #ffedd5 100%)"
-							cell_border = "2.5px solid #ea580c" if is_selected else "1.5px solid #fdba74"
-							num_color = "#dc2626"
-							status_tag = '<span style="font-size:9px;font-weight:800;color:#9a3412;background:#fed7aa;padding:1px 4px;border-radius:4px;">½ YARIM GÜN</span>'
+							cell_bg = "var(--status-orange-bg)"
+							cell_border = "2.5px solid #ea580c" if is_selected else "1.5px solid var(--status-orange-border)"
+							num_color = "var(--status-orange-text)"
+							status_tag = '<span style="font-size:9px;font-weight:800;color:var(--status-orange-text);background:var(--status-orange-bg);border:1px solid var(--status-orange-border);padding:1px 4px;border-radius:4px;">½ YARIM GÜN</span>'
 						elif has_ballot:
-							cell_bg = "linear-gradient(180deg, #f5f3ff 0%, #ede9fe 100%)"
-							cell_border = "2.5px solid #7c3aed" if is_selected else "1.5px solid #c4b5fd"
-							num_color = "#6d28d9"
-							status_tag = '<span style="font-size:9px;font-weight:800;color:#5b21b6;background:#ddd6fe;padding:1px 4px;border-radius:4px;">İDARİ İZİN</span>'
+							cell_bg = "var(--status-purple-bg)"
+							cell_border = "2.5px solid #7c3aed" if is_selected else "1.5px solid var(--status-purple-border)"
+							num_color = "var(--status-purple-text)"
+							status_tag = '<span style="font-size:9px;font-weight:800;color:var(--status-purple-text);background:var(--status-purple-bg);border:1px solid var(--status-purple-border);padding:1px 4px;border-radius:4px;">İDARİ İZİN</span>'
 						elif is_weekend:
-							cell_bg = "linear-gradient(180deg, #f1f5f9 0%, #e2e8f0 100%)"
-							cell_border = "2.5px solid var(--teal)" if is_selected else "1px solid #cbd5e1"
-							num_color = "#dc2626" if is_sunday else "#334155"
-							status_tag = '<span style="font-size:8.8px;font-weight:700;color:#64748b;">H.Sonu</span>'
+							cell_bg = "var(--status-neutral-bg)"
+							cell_border = "2.5px solid var(--teal)" if is_selected else "1px solid var(--status-neutral-border)"
+							num_color = "var(--status-danger-text)" if is_sunday else "var(--status-neutral-text)"
+							status_tag = '<span style="font-size:8.8px;font-weight:700;color:var(--text-muted);">H.Sonu</span>'
 						else:
-							cell_bg = "var(--bg-card)"
+							cell_bg = "var(--card-bg)"
 							cell_border = "2.5px solid var(--teal)" if is_selected else "1px solid var(--line)"
 							num_color = "var(--text-heading)"
-							status_tag = '<span style="font-size:8.8px;font-weight:600;color:#059669;">İş Günü</span>'
+							status_tag = '<span style="font-size:8.8px;font-weight:600;color:var(--status-success-text);">İş Günü</span>'
 
 						if is_today and not is_selected:
 							cell_border = "2px solid #0284c7"
@@ -2256,7 +2256,7 @@ def render_calendar_and_planning_page(
 							ev_hol = bool(ev.get("is_civil_holiday"))
 							ev_cat = str(ev.get("category") or "belirli_gun")
 							if ev_done:
-								p_bg, p_fg, p_bd = "#dcfce7", "#047857", "#34d399"
+								p_bg, p_fg, p_bd = "var(--status-success-bg)", "var(--status-success-text)", "var(--status-success-border)"
 								title_done_css = "text-decoration:line-through;opacity:0.86;"
 								pill_txt = f"✓ {ev_title}"
 								ev_tooltip = f"{ev_title} (Tamamlandı)"
@@ -2265,17 +2265,17 @@ def render_calendar_and_planning_page(
 								pill_txt = ev_title
 								ev_tooltip = ev_title
 								if ev_hol:
-									p_bg, p_fg, p_bd = "#fee2e2", "#b91c1c", "#fca5a5"
+									p_bg, p_fg, p_bd = "var(--status-danger-bg)", "var(--status-danger-text)", "var(--status-danger-border)"
 								elif ev_cat == "dini_bayram":
-									p_bg, p_fg, p_bd = "#fef3c7", "#b45309", "#fde68a"
+									p_bg, p_fg, p_bd = "var(--status-warning-bg)", "var(--status-warning-text)", "var(--status-warning-border)"
 								elif ev_cat == "osym_sinav":
-									p_bg, p_fg, p_bd = "#dbeafe", "#1d4ed8", "#93c5fd"
+									p_bg, p_fg, p_bd = "var(--status-info-bg)", "var(--status-info-text)", "var(--status-info-border)"
 								elif ev_cat == "secim_idari_tatil":
-									p_bg, p_fg, p_bd = "#ede9fe", "#6d28d9", "#c4b5fd"
+									p_bg, p_fg, p_bd = "var(--status-purple-bg)", "var(--status-purple-text)", "var(--status-purple-border)"
 								elif ev_cat == "revir_etkinlik":
-									p_bg, p_fg, p_bd = "#d1fae5", "#047857", "#6ee7b7"
+									p_bg, p_fg, p_bd = "var(--status-success-bg)", "var(--status-success-text)", "var(--status-success-border)"
 								else:
-									p_bg, p_fg, p_bd = "#f1f5f9", "#334155", "#cbd5e1"
+									p_bg, p_fg, p_bd = "var(--status-neutral-bg)", "var(--status-neutral-text)", "var(--status-neutral-border)"
 							pills_html_list.append(
 								f'<div style="font-size:9.3px;font-weight:700;color:{p_fg};background:{p_bg};'
 								f'border:1px solid {p_bd};border-radius:4px;padding:1px 4px;margin-top:2px;'
@@ -2494,34 +2494,34 @@ def _render_interactive_calendar_leaf(
 		work_status_fg = "#b91c1c"
 	elif has_half_hol and is_weekend:
 		header_accent = "#dc2626"
-		num_color = "#dc2626"
+		num_color = "var(--status-danger-text)"
 		work_status_badge = "🏖️ HAFTA SONU & ARİFE GÜNÜ (MEMURLAR TAM GÜN İZİNLİ)"
-		work_status_bg = "#fee2e2"
-		work_status_fg = "#b91c1c"
+		work_status_bg = "var(--status-danger-bg)"
+		work_status_fg = "var(--status-danger-text)"
 	elif has_half_hol:
 		header_accent = "#ea580c"
-		num_color = "#dc2626"
+		num_color = "var(--status-orange-text)"
 		work_status_badge = "½ YARIM GÜN MESAİ (13:00'TEN SONRA RESMİ TATİL)"
-		work_status_bg = "#ffedd5"
-		work_status_fg = "#c2410c"
+		work_status_bg = "var(--status-orange-bg)"
+		work_status_fg = "var(--status-orange-text)"
 	elif has_admin_leave:
 		header_accent = "#7c3aed"
-		num_color = "#6d28d9"
+		num_color = "var(--status-purple-text)"
 		work_status_badge = "🗳️ SEÇİM TATİLİ / İDARİ İZİN (OKUL & KURUM TATİLİ)"
-		work_status_bg = "#ede9fe"
-		work_status_fg = "#5b21b6"
+		work_status_bg = "var(--status-purple-bg)"
+		work_status_fg = "var(--status-purple-text)"
 	elif is_weekend:
 		header_accent = "#475569"
-		num_color = "#dc2626" if is_sunday else "#334155"
+		num_color = "var(--status-danger-text)" if is_sunday else "var(--status-neutral-text)"
 		work_status_badge = "🏖️ HAFTA SONU TATİLİ"
-		work_status_bg = "#e2e8f0"
-		work_status_fg = "#334155"
+		work_status_bg = "var(--status-neutral-bg)"
+		work_status_fg = "var(--status-neutral-text)"
 	else:
 		header_accent = "#0f766e"
-		num_color = "#0f172a"
+		num_color = "var(--text-heading)"
 		work_status_badge = "🏢 TAM İŞ GÜNÜ (MEMUR & OKUL MESAİSİ)"
-		work_status_bg = "#d1fae5"
-		work_status_fg = "#065f46"
+		work_status_bg = "var(--status-success-bg)"
+		work_status_fg = "var(--status-success-text)"
 
 	def _render_leaf_hover_card(
 		*,
@@ -2530,9 +2530,9 @@ def _render_interactive_calendar_leaf(
 		title_html: str,
 		body_html: str = "",
 		badge_right_html: str = "",
-		bg_css: str = "#f8fafc",
-		bd_css: str = "#cbd5e1",
-		fg_css: str = "#1e293b",
+		bg_css: str = "var(--surface-subtle)",
+		bd_css: str = "var(--line)",
+		fg_css: str = "var(--text-main)",
 		del_title: str = "Bu öğeyi takvim yaprağından kaldır",
 		done_title: str = "✓ Tamamlandı — Tamamlandı olarak işaretle",
 	) -> str:
@@ -2666,16 +2666,16 @@ def _render_interactive_calendar_leaf(
 				del_wid=f"btn_cal_meta_del_{prof_meta_key}",
 				done_wid=f"btn_cal_meta_done_{prof_meta_key}",
 				title_html=f"<span>👩‍⚕️ {html.escape(active_prof_title)}</span>",
-				body_html=f'<div style="font-size:11.3px;color:#0f766e;margin-top:2px;">{html.escape(active_prof_sub)}</div>',
-				bg_css="#f0fdfa",
-				bd_css="#99f6e4",
-				fg_css="#134e4a",
+				body_html=f'<div style="font-size:11.3px;color:var(--teal);margin-top:2px;">{html.escape(active_prof_sub)}</div>',
+				bg_css="var(--mint)",
+				bd_css="var(--teal)",
+				fg_css="var(--text-main)",
 				del_title="Günün meslek grubu kutusunu kaldır",
 				done_title="✓ Tamamlandı — Meslek grubu takdirini tamamlandı olarak işaretle",
 			)
 			prof_section_html = (
 				'<div style="margin-top:10px;">'
-				'<div style="font-size:10.5px;font-weight:800;color:#0f766e;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">👩‍⚕️ GÜNÜN MESLEK GRUBU & ANLAMI</div>'
+				'<div style="font-size:10.5px;font-weight:800;color:var(--teal);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">👩‍⚕️ GÜNÜN MESLEK GRUBU & ANLAMI</div>'
 				f'{prof_card_html}</div>'
 			)
 
@@ -2690,16 +2690,16 @@ def _render_interactive_calendar_leaf(
 					del_wid=f"btn_cal_meta_del_{mw_key}",
 					done_wid=f"btn_cal_meta_done_{mw_key}",
 					title_html=f"<span>🏫 {html.escape(mw['title'])}</span>",
-					body_html=f'<div style="font-size:11px;color:#1e3a8a;margin-top:2px;">Revir & Okul Odağı: {html.escape(mw["focus"])}</div>',
-					bg_css="#eff6ff",
-					bd_css="#bfdbfe",
-					fg_css="#1e40af",
+					body_html=f'<div style="font-size:11px;color:var(--status-info-text);margin-top:2px;">Revir & Okul Odağı: {html.escape(mw["focus"])}</div>',
+					bg_css="var(--status-info-bg)",
+					bd_css="var(--status-info-border)",
+					fg_css="var(--status-info-text)",
 					del_title="Bu MEB belirli gün/hafta kutusunu kaldır",
 					done_title="✓ Tamamlandı — Bu MEB haftasını tamamlandı olarak işaretle",
 				)
 			)
 		meb_weeks_section_html = (
-			f'<div style="margin-top:9px;"><div style="font-size:10.5px;font-weight:800;color:#1e40af;'
+			f'<div style="margin-top:9px;"><div style="font-size:10.5px;font-weight:800;color:var(--status-info-text);'
 			f'text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">🏫 BU HAFTANIN MEB BELİRLİ GÜN VE HAFTALARI</div>'
 			f'{"".join(meb_weeks_html_list)}</div>'
 		)
@@ -2713,17 +2713,17 @@ def _render_interactive_calendar_leaf(
 		e_ttl = html.escape(raw_ttl)
 		e_desc = html.escape(str(e.get("description") or ""))
 		t_rng = " - ".join(filter(None, [e.get("start_time"), e.get("end_time")]))
-		t_span = f'<span style="background:rgba(15,23,42,0.08);padding:1px 6px;border-radius:4px;font-size:10.5px;font-weight:800;flex-shrink:0;">⏰ {html.escape(t_rng)}</span>' if t_rng else ""
+		t_span = f'<span style="background:var(--status-neutral-bg);color:var(--status-neutral-text);padding:1px 6px;border-radius:4px;font-size:10.5px;font-weight:800;flex-shrink:0;">⏰ {html.escape(t_rng)}</span>' if t_rng else ""
 		is_h = bool(e.get("is_civil_holiday"))
-		b_bg = "#fef2f2" if is_h else "#f8fafc"
-		b_bd = "#fca5a5" if is_h else "#cbd5e1"
-		b_fg = "#b91c1c" if is_h else "#1e293b"
+		b_bg = "var(--status-danger-bg)" if is_h else "var(--surface-subtle)"
+		b_bd = "var(--status-danger-border)" if is_h else "var(--line)"
+		b_fg = "var(--status-danger-text)" if is_h else "var(--text-main)"
 		special_badges_html.append(
 			_render_leaf_hover_card(
 				del_wid=f"btn_cal_ev_del_{ev_id}",
 				done_wid=f"btn_cal_ev_done_{ev_id}",
 				title_html=f"{sym_html} <span>{e_ttl}</span>",
-				body_html=f'<div style="font-size:11.2px;color:#475569;margin-top:3px;">{e_desc}</div>' if e_desc else "",
+				body_html=f'<div style="font-size:11.2px;color:var(--text-muted);margin-top:3px;">{e_desc}</div>' if e_desc else "",
 				badge_right_html=t_span,
 				bg_css=b_bg,
 				bd_css=b_bd,
@@ -2734,28 +2734,28 @@ def _render_interactive_calendar_leaf(
 		)
 	if show_sp_card and sp_builtin:
 		sym_html = render_symbol_badge("tr_flag" if sp_builtin.get("cat") == "milli_bayram" else "profession")
-		sp_prof_note = f'<div style="font-size:11.2px;color:#0f766e;margin-top:3px;">Meslek Grubu: {html.escape(sp_builtin["prof"])}</div>' if sp_builtin.get("prof") else ""
+		sp_prof_note = f'<div style="font-size:11.2px;color:var(--teal);margin-top:3px;">Meslek Grubu: {html.escape(sp_builtin["prof"])}</div>' if sp_builtin.get("prof") else ""
 		special_badges_html.append(
 			_render_leaf_hover_card(
 				del_wid=f"btn_cal_meta_del_{sp_meta_key}",
 				done_wid=f"btn_cal_meta_done_{sp_meta_key}",
 				title_html=f"{sym_html} <span>{html.escape(sp_builtin['title'])}</span>",
 				body_html=sp_prof_note,
-				bg_css="#f0fdfa",
-				bd_css="#99f6e4",
-				fg_css="#0f766e",
+				bg_css="var(--mint)",
+				bd_css="var(--teal)",
+				fg_css="var(--teal)",
 				del_title="Bu özel gün kartını kaldır",
 				done_title="✓ Tamamlandı — Bu özel günü tamamlandı olarak işaretle",
 			)
 		)
 
 	if completed_day_events and not active_day_events and not show_sp_card:
-		done_note = '<div style="font-size:12px;color:#059669;font-style:italic;margin-top:4px;">✅ Bu güne ait tüm etkinlikler tamamlandı (aşağıdaki <b>Tamamlanan Etkinlikler</b> bölümünden inceleyebilirsiniz).</div>'
+		done_note = '<div style="font-size:12px;color:var(--status-success-text);font-style:italic;margin-top:4px;">✅ Bu güne ait tüm etkinlikler tamamlandı (aşağıdaki <b>Tamamlanan Etkinlikler</b> bölümünden inceleyebilirsiniz).</div>'
 		special_block = "".join(special_badges_html) + done_note
 	elif special_badges_html:
 		special_block = "".join(special_badges_html)
 	else:
-		special_block = '<div style="font-size:12px;color:#64748b;font-style:italic;">Bu güne kayıtlı resmi tatil, sınav veya etkinlik bulunmuyor.</div>'
+		special_block = '<div style="font-size:12px;color:var(--text-muted);font-style:italic;">Bu güne kayıtlı resmi tatil, sınav veya etkinlik bulunmuyor.</div>'
 
 	# 4. TAKVİM YAPRAĞI İÇİNE GÖMÜLÜ EZAN VAKİTLERİ VE CANLI GERİ SAYIM SAYACI
 	show_prayer = str(cfg.get("calendar_show_prayer_times", "1")).strip() != "0"
@@ -2801,10 +2801,10 @@ def _render_interactive_calendar_leaf(
 		for vk in vakit_keys:
 			vhm = sel_ptimes.get(vk, "--:--")
 			is_cur_v = (vk == current_vakit_name and sel_date == today)
-			vc_bg = "#0f766e" if is_cur_v else "#f8fafc"
-			vc_fg = "#ffffff" if is_cur_v else "#0f172a"
-			vc_sub = "#ccfbf1" if is_cur_v else "#64748b"
-			vc_bd = "2px solid #0d9488" if is_cur_v else "1px solid #cbd5e1"
+			vc_bg = "#0f766e" if is_cur_v else "var(--surface-subtle)"
+			vc_fg = "#ffffff" if is_cur_v else "var(--text-heading)"
+			vc_sub = "#ccfbf1" if is_cur_v else "var(--text-muted)"
+			vc_bd = "2px solid var(--teal)" if is_cur_v else "1px solid var(--line)"
 			v_cards_html.append(
 				f"""<div data-vakit-card="{vk}" style="text-align:center;padding:5px 3px;border-radius:7px;background:{vc_bg};border:{vc_bd};">
 					<div style="font-size:10px;font-weight:700;color:{vc_sub};">{vk}</div>
@@ -2835,12 +2835,12 @@ def _render_interactive_calendar_leaf(
 		next_lbl_id = "revir_ov_next_prayer_label" if embed_in_overview else "revir_next_prayer_label"
 		timer_var = "_revirOvPrayerTimer" if embed_in_overview else "_revirPrayerTimer"
 
-		prayer_leaf_html = f"""<div style="margin-top:11px;padding-top:10px;border-top:1.5px dashed #cbd5e1;">
+		prayer_leaf_html = f"""<div style="margin-top:11px;padding-top:10px;border-top:1.5px dashed var(--line);">
 			<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-				<span style="font-size:10.8px;font-weight:800;color:#0f766e;text-transform:uppercase;letter-spacing:0.5px;">
+				<span style="font-size:10.8px;font-weight:800;color:var(--teal);text-transform:uppercase;letter-spacing:0.5px;">
 					🕌 EZAN VAKİTLERİ ({html.escape(loc_disp)})
 				</span>
-				<span style="font-size:10px;color:#64748b;font-weight:600;">{html.escape(diff_day_note)}</span>
+				<span style="font-size:10px;color:var(--text-muted);font-weight:600;">{html.escape(diff_day_note)}</span>
 			</div>
 			<div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;margin-bottom:7px;">
 				{''.join(v_cards_html)}
@@ -2916,29 +2916,29 @@ def _render_interactive_calendar_leaf(
 		back_parts: list[str] = []
 		if show_hadith:
 			back_parts.append(
-				f"""<div style="padding:8px 11px;border-radius:8px;background:#fffbeb;border-left:3.5px solid #d97706;margin-bottom:6px;color:#78350f;">
-					<div style="font-size:10px;font-weight:800;color:#b45309;text-transform:uppercase;">🌙 GÜNÜN HADİS-İ ŞERİFİ</div>
+				f"""<div style="padding:8px 11px;border-radius:8px;background:var(--status-warning-bg);border-left:3.5px solid #d97706;margin-bottom:6px;color:var(--status-warning-text);">
+					<div style="font-size:10px;font-weight:800;color:var(--status-warning-text);text-transform:uppercase;">🌙 GÜNÜN HADİS-İ ŞERİFİ</div>
 					<div style="font-size:12.2px;font-style:italic;font-weight:600;margin-top:2px;">“{html.escape(hadith_txt)}”</div>
-					<div style="font-size:10.5px;font-weight:800;color:#92400e;margin-top:2px;text-align:right;">— {html.escape(hadith_src)}</div>
+					<div style="font-size:10.5px;font-weight:800;color:var(--status-warning-text);margin-top:2px;text-align:right;">— {html.escape(hadith_src)}</div>
 				</div>"""
 			)
 		if show_quote:
 			back_parts.append(
-				f"""<div style="padding:8px 11px;border-radius:8px;background:#f0fdf4;border-left:3.5px solid #059669;margin-bottom:6px;color:#064e3b;">
-					<div style="font-size:10px;font-weight:800;color:#047857;text-transform:uppercase;">💡 GÜNÜN ÖZLÜ SÖZÜ / VECİZESİ</div>
+				f"""<div style="padding:8px 11px;border-radius:8px;background:var(--status-success-bg);border-left:3.5px solid #059669;margin-bottom:6px;color:var(--status-success-text);">
+					<div style="font-size:10px;font-weight:800;color:var(--status-success-text);text-transform:uppercase;">💡 GÜNÜN ÖZLÜ SÖZÜ / VECİZESİ</div>
 					<div style="font-size:12.2px;font-style:italic;font-weight:600;margin-top:2px;">“{html.escape(quote_txt)}”</div>
-					<div style="font-size:10.5px;font-weight:800;color:#065f46;margin-top:2px;text-align:right;">— {html.escape(quote_src)}</div>
+					<div style="font-size:10.5px;font-weight:800;color:var(--status-success-text);margin-top:2px;text-align:right;">— {html.escape(quote_src)}</div>
 				</div>"""
 			)
 		if leaf_back_txt:
 			back_parts.append(
-				f"""<div style="padding:7px 10px;border-radius:7px;background:#f8fafc;border:1px solid #cbd5e1;font-size:11.5px;color:#334155;">
+				f"""<div style="padding:7px 10px;border-radius:7px;background:var(--surface-subtle);border:1px solid var(--line);font-size:11.5px;color:var(--text-main);">
 					<b>📖 Takvim Yaprağı Arkası Yazısı:</b> {html.escape(leaf_back_txt)}
 				</div>"""
 			)
 		if back_parts:
-			quote_leaf_html = f"""<div style="margin-top:11px;padding-top:10px;border-top:1.5px dashed #cbd5e1;">
-				<div style="font-size:10.5px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px;">
+			quote_leaf_html = f"""<div style="margin-top:11px;padding-top:10px;border-top:1.5px dashed var(--line);">
+				<div style="font-size:10.5px;font-weight:800;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px;">
 					📜 TAKVİM YAPRAĞI ARKASI · GÜNÜN SÖZÜ & YAZISI
 				</div>
 				{''.join(back_parts)}
@@ -2972,9 +2972,9 @@ def _render_interactive_calendar_leaf(
 			font-weight: 900;
 			line-height: 1;
 			cursor: pointer;
-			background: rgba(255, 255, 255, 0.95);
+			background: var(--card-bg);
 			color: #dc2626;
-			border: 1px solid #fca5a5;
+			border: 1px solid var(--status-danger-border);
 			opacity: 0;
 			pointer-events: none;
 			transform: scale(0.9);
@@ -3000,7 +3000,7 @@ def _render_interactive_calendar_leaf(
 			font-weight: 900;
 			line-height: 1;
 			cursor: pointer;
-			background: #ffffff;
+			background: var(--card-bg);
 			color: transparent;
 			border: 2px solid #10b981;
 			opacity: 0;
@@ -3038,10 +3038,10 @@ def _render_interactive_calendar_leaf(
 			position: relative;
 			padding: 8px 34px 28px 10px;
 			border-radius: 9px;
-			background: #ecfdf5;
-			border: 1px solid #6ee7b7;
+			background: var(--status-success-bg);
+			border: 1px solid var(--status-success-border);
 			margin-bottom: 6px;
-			color: #064e3b;
+			color: var(--status-success-text);
 		}
 		.revir-done-ev-undo {
 			position: absolute;
@@ -3058,9 +3058,9 @@ def _render_interactive_calendar_leaf(
 			font-weight: 800;
 			line-height: 1;
 			cursor: pointer;
-			background: #ffffff;
-			color: #047857;
-			border: 1px solid #6ee7b7;
+			background: var(--card-bg);
+			color: var(--status-success-text);
+			border: 1px solid var(--status-success-border);
 			opacity: 0.88;
 			transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
 		}
@@ -3087,16 +3087,16 @@ def _render_interactive_calendar_leaf(
 
 	# BİRLEŞİK TEK PARÇA TAKVİM YAPRAĞI KARTI (Tarih + Meslek + MEB Haftası + Tatil + Ezan Vakti + Yaprak Arkası Yazısı)
 	ui.markdown(
-		f"""<div style="border-radius:13px;overflow:hidden;border:2px solid {header_accent};background:#fffdf9;
-		box-shadow:0 8px 22px rgba(15,23,42,0.08);margin-bottom:8px;color:#1e293b;">
+		f"""<div style="border-radius:13px;overflow:hidden;border:2px solid {header_accent};background:var(--card-bg);
+		box-shadow:0 8px 22px rgba(15,23,42,0.08);margin-bottom:8px;color:var(--text-main);">
 			<div{drag_hdr_attr} style="background:{header_accent};color:#ffffff;padding:7px 13px;display:flex;align-items:center;justify-content:space-between;">
 				<span style="font-size:11.5px;font-weight:800;letter-spacing:0.6px;">🗓️ GÜNLÜK TAKVİM YAPRAĞI</span>
 				<span style="font-size:11px;font-weight:700;opacity:0.95;">🌙 {html.escape(hijri_str)}</span>
 			</div>
 			<div style="padding:10px 13px;">
-				<div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1.5px dashed #cbd5e1;padding-bottom:8px;">
+				<div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1.5px dashed var(--line);padding-bottom:8px;">
 					<div>
-						<div style="font-size:12px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.8px;">
+						<div style="font-size:12px;font-weight:800;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;">
 							{html.escape(month_name)} {sel_date.year}
 						</div>
 						<div style="display:flex;align-items:center;gap:9px;margin:2px 0;">
@@ -3119,10 +3119,10 @@ def _render_interactive_calendar_leaf(
 						<div style="display:inline-block;padding:3px 9px;border-radius:999px;background:{work_status_bg};color:{work_status_fg};font-size:10.2px;font-weight:900;margin-bottom:5px;">
 							{work_status_badge}
 						</div>
-						<div style="font-size:11px;color:#475569;font-weight:700;">
+						<div style="font-size:11px;color:var(--text-muted);font-weight:700;">
 							Yılın <b>{day_of_year}.</b> Günü · Kalan: <b>{remaining_days}</b>
 						</div>
-						<div style="font-size:10.5px;color:#64748b;margin-top:2px;">
+						<div style="font-size:10.5px;color:var(--text-muted);margin-top:2px;">
 							Miladi: {sel_date.strftime('%d.%m.%Y')}
 						</div>
 					</div>
@@ -3132,7 +3132,7 @@ def _render_interactive_calendar_leaf(
 				{meb_weeks_section_html}
 
 				<div style="margin-top:10px;">
-					<div style="font-size:10.5px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:5px;">
+					<div style="font-size:10.5px;font-weight:800;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:5px;">
 						📌 GÜNÜN TATİL, SINAV VE ETKİNLİKLERİ
 					</div>
 					{special_block}
@@ -3277,14 +3277,14 @@ def _render_interactive_calendar_leaf(
 						<button type="button" class="revir-leaf-ev-del" onclick="event.stopPropagation();window.__revirClick('btn_cal_ev_del_{ce_id}');" onkeydown="event.stopPropagation();" title="Bu etkinliği takvimden kalıcı olarak sil">✕</button>
 						<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
 							<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1;flex-wrap:wrap;">
-								<span style="background:#d1fae5;color:#065f46;border:1px solid #6ee7b7;padding:1px 6px;border-radius:5px;font-size:10.5px;font-weight:800;">📅 {html.escape(ce_date_lbl)}</span>
+								<span style="background:var(--status-success-bg);color:var(--status-success-text);border:1px solid var(--status-success-border);padding:1px 6px;border-radius:5px;font-size:10.5px;font-weight:800;">📅 {html.escape(ce_date_lbl)}</span>
 								{ce_sel_badge}
 								{ce_sym_html}
 								<span style="font-size:12.5px;font-weight:800;text-decoration:line-through;opacity:0.88;">{ce_ttl}</span>
 							</span>
 							{ce_t_span}
 						</div>
-						{f'<div style="font-size:11px;color:#047857;margin-top:3px;">{ce_desc}</div>' if ce_desc else ''}
+						{f'<div style="font-size:11px;color:var(--status-success-text);margin-top:3px;">{ce_desc}</div>' if ce_desc else ''}
 						<button type="button" class="revir-done-ev-undo" onclick="event.stopPropagation();window.__revirClick('btn_cal_ev_done_{ce_id}');" onkeydown="event.stopPropagation();" title="Tamamlandı işaretini geri al ve tekrar Takvim Yaprağı'na koy">↩️ Geri Al</button>
 					</div>""",
 					unsafe_allow_html=True,
@@ -3354,18 +3354,18 @@ def open_calendar_event_manager_dialog(
 				ev_id = int(ev["id"])
 				ev_done = bool(ev.get("is_completed"))
 				t_range = " - ".join(filter(None, [ev.get("start_time"), ev.get("end_time")]))
-				t_badge = f"<span style='background:rgba(15,23,42,0.07);padding:1px 6px;border-radius:4px;font-size:11px;font-weight:800;'>⏰ {html.escape(t_range)}</span>" if t_range else ""
+				t_badge = f"<span style='background:var(--status-neutral-bg);color:var(--status-neutral-text);padding:1px 6px;border-radius:4px;font-size:11px;font-weight:800;'>⏰ {html.escape(t_range)}</span>" if t_range else ""
 				done_pill = (
-					"<span style='display:inline-block;background:#dcfce7;color:#166534;border:1px solid #86efac;"
+					"<span style='display:inline-block;background:var(--status-success-bg);color:var(--status-success-text);border:1px solid var(--status-success-border);"
 					"padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;'>✅ Tamamlandı</span>"
 					if ev_done
-					else "<span style='display:inline-block;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;"
+					else "<span style='display:inline-block;background:var(--status-info-bg);color:var(--status-info-text);border:1px solid var(--status-info-border);"
 					"padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:700;'>⏳ Planlandı</span>"
 				)
 				ttl_html = html.escape(str(ev.get("title") or ""))
-				ttl_decor = "text-decoration:line-through;opacity:0.78;color:#065f46;" if ev_done else "color:var(--text-heading);"
-				card_style = "background:#f0fdf4;border:1px solid #86efac;" if ev_done else "background:var(--bg-card);border:1px solid var(--line);"
-				desc_html = f"<div style='font-size:12px;color:#475569;margin-top:3px;'>{html.escape(str(ev.get('description') or ''))}</div>" if ev.get("description") else ""
+				ttl_decor = "text-decoration:line-through;opacity:0.78;color:var(--status-success-text);" if ev_done else "color:var(--text-heading);"
+				card_style = "background:var(--status-success-bg);border:1px solid var(--status-success-border);" if ev_done else "background:var(--card-bg);border:1px solid var(--line);"
+				desc_html = f"<div style='font-size:12px;color:var(--text-muted);margin-top:3px;'>{html.escape(str(ev.get('description') or ''))}</div>" if ev.get("description") else ""
 				row_c1, row_c2, row_c3 = ui.columns([2.45, 0.95, 0.45], vertical_alignment="center")
 				with row_c1:
 					ui.markdown(
@@ -3879,15 +3879,15 @@ def render_overview_calendar_widget(
 		wd_today = TR_WEEKDAY_NAMES[today_d.weekday()]
 		today_hol = any(str(r["event_date"])[:10] == today_iso and bool(r["is_civil_holiday"]) for r in rows)
 		if today_hol:
-			st_badge = "<span style='background:#fee2e2;color:#dc2626;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:800;'>🇹🇷 RESMİ TATİL</span>"
+			st_badge = "<span style='background:var(--status-danger-bg);color:var(--status-danger-text);border:1px solid var(--status-danger-border);padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:800;'>🇹🇷 RESMİ TATİL</span>"
 		elif today_d.weekday() >= 5:
-			st_badge = "<span style='background:#e2e8f0;color:#475569;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:800;'>🏖️ HAFTA SONU</span>"
+			st_badge = "<span style='background:var(--status-neutral-bg);color:var(--status-neutral-text);border:1px solid var(--status-neutral-border);padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:800;'>🏖️ HAFTA SONU</span>"
 		else:
-			st_badge = "<span style='background:#d1fae5;color:#047857;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:800;'>🏢 İŞ GÜNÜ</span>"
+			st_badge = "<span style='background:var(--status-success-bg);color:var(--status-success-text);border:1px solid var(--status-success-border);padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:800;'>🏢 İŞ GÜNÜ</span>"
 
 		ui.markdown(
 			f"""<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;
-			padding:7px 10px;border-radius:8px;background:var(--bg-card);border:1px solid var(--line);margin-bottom:6px;">
+			padding:7px 10px;border-radius:8px;background:var(--card-bg);border:1px solid var(--line);margin-bottom:6px;">
 				<span style="font-size:12px;font-weight:800;color:var(--text-heading);">
 					🗓️ {today_d.day:02d} {TR_MONTH_NAMES[today_d.month]} {today_d.year} {wd_today} · <span style="color:var(--text-muted);font-weight:700;">🌙 {html.escape(hijri_today)}</span>
 				</span>
@@ -3922,13 +3922,13 @@ def render_overview_calendar_widget(
 			t_html = f"<span style='color:var(--teal);font-weight:700;font-size:11.5px;'>⏰ {html.escape(t_rng)}</span>" if t_rng else ""
 			is_hol = bool(r["is_civil_holiday"])
 			is_done = bool(r["is_completed"])
-			d_bg = "#d1fae5" if is_done else ("#fee2e2" if is_hol else ("#dbeafe" if ev_d_str == today_iso else "#f1f5f9"))
-			d_fg = "#047857" if is_done else ("#dc2626" if is_hol else ("#1d4ed8" if ev_d_str == today_iso else "#334155"))
+			d_bg = "var(--status-success-bg)" if is_done else ("var(--status-danger-bg)" if is_hol else ("var(--status-info-bg)" if ev_d_str == today_iso else "var(--status-neutral-bg)"))
+			d_fg = "var(--status-success-text)" if is_done else ("var(--status-danger-text)" if is_hol else ("var(--status-info-text)" if ev_d_str == today_iso else "var(--status-neutral-text)"))
 			ttl_style = "text-decoration:line-through;opacity:0.65;" if is_done else ""
-			done_badge = "<span style='background:#d1fae5;color:#065f46;border:1px solid #6ee7b7;padding:0 5px;border-radius:4px;font-size:10px;font-weight:800;flex-shrink:0;'>✓ Tamamlandı</span>" if is_done else ""
-			done_btn_css = "background:#10b981;color:#ffffff;border:1px solid #059669;" if is_done else "background:#ffffff;color:#059669;border:1px solid #6ee7b7;"
+			done_badge = "<span style='background:var(--status-success-bg);color:var(--status-success-text);border:1px solid var(--status-success-border);padding:0 5px;border-radius:4px;font-size:10px;font-weight:800;flex-shrink:0;'>✓ Tamamlandı</span>" if is_done else ""
+			done_btn_css = "background:#10b981;color:#ffffff;border:1px solid #059669;" if is_done else "background:var(--card-bg);color:var(--status-success-text);border:1px solid var(--status-success-border);"
 			done_title = "Tamamlandı işaretini geri al" if is_done else "Tamamlandı olarak işaretle"
-			row_tint_css = "background:#ecfdf5;border-color:#6ee7b7;" if is_done else ""
+			row_tint_css = "background:var(--status-success-bg);border-color:var(--status-success-border);" if is_done else ""
 
 			ui.markdown(
 				f"""<div class="revir-op-row" style="padding:6px 9px;display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;{row_tint_css}">
@@ -3941,7 +3941,7 @@ def render_overview_calendar_widget(
 					<div style="display:inline-flex;align-items:center;gap:5px;white-space:nowrap;flex-shrink:0;">
 						{t_html}
 						<button type="button" onclick="event.stopPropagation();window.__revirClick('btn_cal_ev_done_{ev_id}');" onkeydown="event.stopPropagation();" title="{done_title}" style="width:24px;height:24px;padding:0;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-size:12.5px;font-weight:900;line-height:1;cursor:pointer;{done_btn_css}">✓</button>
-						<button type="button" onclick="event.stopPropagation();window.__revirClick('btn_cal_ev_del_{ev_id}');" onkeydown="event.stopPropagation();" title="Bu etkinliği takvimden kaldır" style="width:24px;height:24px;padding:0;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-size:12.5px;font-weight:900;line-height:1;cursor:pointer;background:#ffffff;color:#dc2626;border:1px solid #fca5a5;">✕</button>
+						<button type="button" onclick="event.stopPropagation();window.__revirClick('btn_cal_ev_del_{ev_id}');" onkeydown="event.stopPropagation();" title="Bu etkinliği takvimden kaldır" style="width:24px;height:24px;padding:0;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-size:12.5px;font-weight:900;line-height:1;cursor:pointer;background:var(--card-bg);color:var(--status-danger-text);border:1px solid var(--status-danger-border);">✕</button>
 					</div>
 				</div>""",
 				unsafe_allow_html=True,

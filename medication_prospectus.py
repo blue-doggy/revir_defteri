@@ -2638,9 +2638,9 @@ def render_prospectus_preview_cards(record: dict[str, Any]) -> None:
 
 	src = str(record.get("source_type") or "builtin")
 	if int(record.get("ai_enriched") or 0) == 1 or "ai" in src:
-		src_tag = "<span style='background:#f5f3ff;color:#5b21b6;border:1px solid #ddd6fe;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;'>✨ AI Klinik Özet</span>"
+		src_tag = "<span style='background:var(--status-purple-bg);color:var(--status-purple-text);border:1px solid var(--status-purple-border);padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;'>✨ AI Klinik Özet</span>"
 	elif src != "builtin":
-		src_tag = "<span style='background:#f0f9ff;color:#0369a1;border:1px solid #bae6fd;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;'>📝 Kurum Kaydı</span>"
+		src_tag = "<span style='background:var(--status-info-bg);color:var(--status-info-text);border:1px solid var(--status-info-border);padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;'>📝 Kurum Kaydı</span>"
 	else:
 		src_tag = "<span style='background:rgba(13,148,136,0.10);color:var(--teal);border:1px solid rgba(13,148,136,0.28);padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;'>📖 Klinik Rehber</span>"
 
@@ -3292,9 +3292,9 @@ def render_med_dialog_prospectus_helper(
 		hp_c1, hp_c2, hp_c3 = ui.columns([2.2, 1.3, 1.5])
 		with hp_c1:
 			ui.markdown(
-				f"<div style='background:#f0fdfa;border:1px solid #99f6e4;border-radius:8px;padding:6px 10px;font-size:0.84rem;'>"
+				f"<div style='background:var(--mint);border:1px solid var(--teal);color:var(--text-main);border-radius:8px;padding:6px 10px;font-size:0.84rem;'>"
 				f"📖 <b>Prospektüs Eşleşti:</b> {html.escape(str(matched['medication_name']))} "
-				f"<span style='color:#0f766e;'>({html.escape(str(matched.get('meal_relation_default') or ''))} · "
+				f"<span style='color:var(--teal);'>({html.escape(str(matched.get('meal_relation_default') or ''))} · "
 				f"{html.escape(str(matched.get('route_default') or ''))})</span></div>",
 				unsafe_allow_html=True,
 			)

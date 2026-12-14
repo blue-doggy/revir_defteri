@@ -3578,6 +3578,10 @@ _SHELL_HTML = r"""<!DOCTYPE html>
 	--text-main: #0f172a;
 	--text-heading: #0f172a;
 	--text-muted: #475569;
+	--surface-subtle: #f8fafc;
+	--status-success-bg: #ecfdf5;
+	--status-success-text: #047857;
+	--status-success-border: #a7f3d0;
 	--status-warning-bg: #fffbeb;
 	--status-warning-text: #92400e;
 	--status-warning-border: #fde68a;
@@ -3587,6 +3591,15 @@ _SHELL_HTML = r"""<!DOCTYPE html>
 	--status-danger-bg: #fef2f2;
 	--status-danger-text: #991b1b;
 	--status-danger-border: #fecaca;
+	--status-purple-bg: #f5f3ff;
+	--status-purple-text: #5b21b6;
+	--status-purple-border: #ddd6fe;
+	--status-orange-bg: #fff7ed;
+	--status-orange-text: #c2410c;
+	--status-orange-border: #fdba74;
+	--status-neutral-bg: #f1f5f9;
+	--status-neutral-text: #334155;
+	--status-neutral-border: #cbd5e1;
 }
 *, *::before, *::after { box-sizing: border-box; }
 html, body {

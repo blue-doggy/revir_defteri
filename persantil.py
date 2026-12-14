@@ -143,7 +143,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.68.0"
+_DEFAULT_APP_VERSION = "1.68.1"
 
 CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
 
@@ -425,6 +425,10 @@ def build_app_css(font_css: str, font_url: str, base_fsize: str, pad_top: str, t
 		--text-main: {theme['ink']};
 		--text-heading: {theme['ink']};
 		--text-muted: #475569;
+		--surface-subtle: {"rgba(255, 255, 255, 0.54)" if is_glass else "#f8fafc"};
+		--status-success-bg: #ecfdf5;
+		--status-success-text: #047857;
+		--status-success-border: #a7f3d0;
 		--status-warning-bg: #fffbeb;
 		--status-warning-text: #92400e;
 		--status-warning-border: #fde68a;
@@ -434,6 +438,15 @@ def build_app_css(font_css: str, font_url: str, base_fsize: str, pad_top: str, t
 		--status-danger-bg: #fef2f2;
 		--status-danger-text: #991b1b;
 		--status-danger-border: #fecaca;
+		--status-purple-bg: #f5f3ff;
+		--status-purple-text: #5b21b6;
+		--status-purple-border: #ddd6fe;
+		--status-orange-bg: #fff7ed;
+		--status-orange-text: #c2410c;
+		--status-orange-border: #fdba74;
+		--status-neutral-bg: #f1f5f9;
+		--status-neutral-text: #334155;
+		--status-neutral-border: #cbd5e1;
 	}}
 	html, body {{ font-family: {effective_font_css}; color: var(--text-main); font-size: {base_fsize}; user-select: text !important; -webkit-user-select: text !important; }}
 	.revir-main, .revir-card, .revir-md, .revir-alert, .revir-cmsg, .revir-chat-msgs, .revir-table, .revir-table td, .revir-table th, .revir-metric, .revir-caption {{ user-select: text !important; -webkit-user-select: text !important; }}
@@ -500,8 +513,14 @@ def build_app_css(font_css: str, font_url: str, base_fsize: str, pad_top: str, t
 	""" if is_glass else ""
 	base_rules += glass_rules
 
-	dark_rules = """
-	:root {
+	_dk_subtle = "rgba(15, 23, 42, 0.66)" if is_glass else "#0f172a"
+	_dk_sb = "rgba(9, 13, 22, 0.78)" if is_glass else "var(--sidebar-bg)"
+	_dk_card = "rgba(30, 41, 59, 0.76)" if is_glass else "var(--card-bg)"
+	_dk_inp = "rgba(15, 23, 42, 0.82)" if is_glass else "var(--input-bg)"
+	_dk_pop = "rgba(15, 23, 42, 0.92)" if is_glass else "var(--card-bg)"
+
+	dark_rules = f"""
+	:root {{
 		color-scheme: dark !important;
 		--ink: #f8fafc !important;
 		--teal: #2dd4bf !important;
@@ -517,6 +536,10 @@ def build_app_css(font_css: str, font_url: str, base_fsize: str, pad_top: str, t
 		--text-main: #f8fafc !important;
 		--text-heading: #ffffff !important;
 		--text-muted: #94a3b8 !important;
+		--surface-subtle: {_dk_subtle} !important;
+		--status-success-bg: #052e16 !important;
+		--status-success-text: #86efac !important;
+		--status-success-border: #166534 !important;
 		--status-warning-bg: #451a03 !important;
 		--status-warning-text: #fcd34d !important;
 		--status-warning-border: #92400e !important;
@@ -526,9 +549,34 @@ def build_app_css(font_css: str, font_url: str, base_fsize: str, pad_top: str, t
 		--status-danger-bg: #450a0a !important;
 		--status-danger-text: #fca5a5 !important;
 		--status-danger-border: #991b1b !important;
-	}
-	.revir-app { background: var(--bg-page) !important; color: var(--text-main) !important; }
-	.revir-sidebar { background: var(--sidebar-bg) !important; border-right-color: var(--line) !important; }
+		--status-purple-bg: #2e1065 !important;
+		--status-purple-text: #ddd6fe !important;
+		--status-purple-border: #6d28d9 !important;
+		--status-orange-bg: #431407 !important;
+		--status-orange-text: #fdba74 !important;
+		--status-orange-border: #9a3412 !important;
+		--status-neutral-bg: #1e293b !important;
+		--status-neutral-text: #cbd5e1 !important;
+		--status-neutral-border: #334155 !important;
+	}}
+	.revir-app {{ background: var(--bg-page) !important; color: var(--text-main) !important; }}
+	.revir-sidebar {{ background: {_dk_sb} !important; border-right-color: var(--line) !important; }}
+	.revir-card, .revir-metric, .revir-table-wrap, .revir-chart-card {{
+		background: {_dk_card} !important;
+		border-color: var(--line) !important;
+		color: var(--text-main) !important;
+		box-shadow: 0 8px 26px rgba(2, 6, 23, 0.32) !important;
+	}}
+	.revir-input, .revir-textarea, .revir-combo-control, .revir-multi-control {{
+		background: {_dk_inp} !important;
+		color: var(--input-text) !important;
+		border-color: var(--line) !important;
+	}}
+	.revir-popover-body {{
+		background: {_dk_pop} !important;
+		color: var(--text-main) !important;
+		border-color: var(--line) !important;
+	}}""" + """
 	.revir-btn-primary { background: #0f766e !important; color: #ffffff !important; border-color: var(--teal) !important; }
 	.revir-btn-primary:hover:not(:disabled) { background: #115e59 !important; }
 	.revir-alert-success { background: #052e16 !important; color: #86efac !important; border-color: #166534 !important; }
@@ -1525,17 +1573,17 @@ def render_draggable_resizable_canvas(
 		.layout-handle-ne,.layout-handle-sw,.layout-handle-nw,.layout-handle-se{width:16px;height:16px;border-radius:50%;background:rgba(13,148,136,0.35)}
 		.layout-handle-ne{right:1px;top:1px;cursor:nesw-resize}.layout-handle-nw{left:1px;top:1px;cursor:nwse-resize}
 		.layout-handle-se{right:1px;bottom:1px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 40%,#0d9488 45%)}.layout-handle-sw{left:1px;bottom:1px;cursor:nesw-resize}
-		.revir-card-close-x{display:none;position:absolute;right:7px;top:7px;z-index:76;width:26px;height:26px;border-radius:50%;border:1.5px solid #fca5a5;background:rgba(255,255,255,0.96);color:#dc2626;font:900 13px/1 sans-serif;align-items:center;justify-content:center;cursor:pointer;padding:0;box-shadow:0 3px 10px rgba(15,23,42,0.14);opacity:0;pointer-events:none;transform:scale(0.86);transition:opacity .15s ease,transform .15s ease,background .15s ease,color .15s ease}
+		.revir-card-close-x{display:none;position:absolute;right:7px;top:7px;z-index:76;width:26px;height:26px;border-radius:50%;border:1.5px solid var(--status-danger-border);background:var(--card-bg);color:var(--status-danger-text);font:900 13px/1 sans-serif;align-items:center;justify-content:center;cursor:pointer;padding:0;box-shadow:0 3px 10px rgba(15,23,42,0.14);opacity:0;pointer-events:none;transform:scale(0.86);transition:opacity .15s ease,transform .15s ease,background .15s ease,color .15s ease}
 		.layout-edit .revir-card-close-x,body.revir-layout-edit .revir-layout-canvas>.revir-card[data-layout-widget]>.revir-card-close-x{display:inline-flex}
 		.revir-layout-canvas>.revir-card[data-layout-widget].layout-edit:hover>.revir-card-close-x,
 		body.revir-layout-edit .revir-layout-canvas>.revir-card[data-layout-widget]:hover>.revir-card-close-x{opacity:1;pointer-events:auto;transform:scale(1)}
 		.revir-card-close-x:hover{background:#dc2626!important;color:#fff!important;border-color:#b91c1c!important}
-		.layout-tools{display:none;position:absolute;right:38px;top:8px;z-index:65;gap:4px;background:rgba(255,255,255,0.94);padding:2px 4px;border-radius:8px;border:1px solid rgba(13,148,136,0.35);opacity:0;pointer-events:none;transition:opacity .15s ease}
+		.layout-tools{display:none;position:absolute;right:38px;top:8px;z-index:65;gap:4px;background:var(--card-bg);padding:2px 4px;border-radius:8px;border:1px solid rgba(13,148,136,0.35);opacity:0;pointer-events:none;transition:opacity .15s ease}
 		.layout-edit .layout-tools,body.revir-layout-edit .revir-layout-canvas>.revir-card[data-layout-widget]>.layout-tools{display:inline-flex}
 		.revir-layout-canvas>.revir-card[data-layout-widget].layout-edit:hover>.layout-tools,
 		body.revir-layout-edit .revir-layout-canvas>.revir-card[data-layout-widget]:hover>.layout-tools{opacity:1;pointer-events:auto}
-		.layout-tools button{border:1px solid #cbd5e1;border-radius:6px;background:#fff;padding:2px 6px;cursor:pointer;font-size:12px}
-		.layout-tools button:hover{background:#f0fdfa;border-color:#0d9488}
+		.layout-tools button{border:1px solid var(--line);border-radius:6px;background:var(--surface-subtle);color:var(--text-main);padding:2px 6px;cursor:pointer;font-size:12px}
+		.layout-tools button:hover{background:var(--mint);border-color:var(--teal)}
 		.revir-layout-guides{position:absolute;inset:0;pointer-events:none;z-index:999}
 		.layout-guide{position:absolute;border-color:#0d9488;border-style:dashed;border-width:0}
 		.layout-guide.x{top:0;bottom:0;border-left-width:1px}
@@ -2971,7 +3019,6 @@ _YEAR_FRESH_TABLES: tuple[str, ...] = (
 	"dorm_residents",
 	"dorm_hygiene_support_stock",
 	"cafeteria_cash_ledger",
-	"cafeteria_period_locks",
 	"cafeteria_monthly_fees",
 	"cafeteria_purchase_items",
 	"cafeteria_purchases",
@@ -6375,29 +6422,29 @@ def build_vaccination_matrix_html(student_id: int, birth_date: str | None = None
 				adm_dt = rec.get("administered_date") or ""
 
 				if is_done:
-					dt_txt = f"<br><span style='font-size:9px;color:#166534;font-weight:normal;'>{adm_dt}</span>" if adm_dt else ""
-					cell_content = f"<div style='background:#dcfce7;color:#15803d;border:1px solid #86efac;border-radius:4px;padding:3px 2px;text-align:center;font-weight:600;font-size:10px;line-height:1.2;'>✔ {dose_lbl}{dt_txt}</div>"
+					dt_txt = f"<br><span style='font-size:9px;color:var(--status-success-text);font-weight:normal;'>{adm_dt}</span>" if adm_dt else ""
+					cell_content = f"<div style='background:var(--status-success-bg);color:var(--status-success-text);border:1px solid var(--status-success-border);border-radius:4px;padding:3px 2px;text-align:center;font-weight:600;font-size:10px;line-height:1.2;'>✔ {dose_lbl}{dt_txt}</div>"
 				elif cur_months is not None and cur_months >= p_months:
-					cell_content = f"<div style='background:#fee2e2;color:#b91c1c;border:1px solid #fca5a5;border-radius:4px;padding:3px 2px;text-align:center;font-weight:600;font-size:10px;line-height:1.2;'>✖ {dose_lbl}<br><span style='font-size:9px;color:#991b1b;font-weight:normal;'>Eksik Doz</span></div>"
+					cell_content = f"<div style='background:var(--status-danger-bg);color:var(--status-danger-text);border:1px solid var(--status-danger-border);border-radius:4px;padding:3px 2px;text-align:center;font-weight:600;font-size:10px;line-height:1.2;'>✖ {dose_lbl}<br><span style='font-size:9px;color:var(--status-danger-text);font-weight:normal;'>Eksik Doz</span></div>"
 				else:
-					cell_content = f"<div style='background:#f1f5f9;color:#64748b;border:1px solid #cbd5e1;border-radius:4px;padding:3px 2px;text-align:center;font-size:10px;line-height:1.2;'>⏳ {dose_lbl}<br><span style='font-size:8px;font-weight:normal;'>Gelecek</span></div>"
+					cell_content = f"<div style='background:var(--status-neutral-bg);color:var(--text-muted);border:1px solid var(--status-neutral-border);border-radius:4px;padding:3px 2px;text-align:center;font-size:10px;line-height:1.2;'>⏳ {dose_lbl}<br><span style='font-size:8px;font-weight:normal;'>Gelecek</span></div>"
 			else:
-				cell_content = "<div style='text-align:center;color:#cbd5e1;font-size:11px;'>—</div>"
-			td_cells.append(f"<td style='padding:5px 3px;border:1px solid #e2e8f0;vertical-align:middle;'>{cell_content}</td>")
+				cell_content = "<div style='text-align:center;color:var(--text-muted);opacity:0.55;font-size:11px;'>—</div>"
+			td_cells.append(f"<td style='padding:5px 3px;border:1px solid var(--line);vertical-align:middle;'>{cell_content}</td>")
 
-		body_rows.append(f"<tr><td style='padding:6px 8px;border:1px solid #e2e8f0;font-weight:600;font-size:12px;background:#f8fafc;'>{ant_name}</td>{''.join(td_cells)}</tr>")
+		body_rows.append(f"<tr><td style='padding:6px 8px;border:1px solid var(--line);font-weight:600;font-size:12px;background:var(--surface-subtle);color:var(--text-main);'>{ant_name}</td>{''.join(td_cells)}</tr>")
 
 	table_html = f"""
-	<div class='revir-table-wrap' style='overflow:auto;margin:12px 0 16px 0;border:1px solid #cbd5e1;border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,0.05);'>
+	<div class='revir-table-wrap' style='overflow:auto;margin:12px 0 16px 0;border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,0.05);'>
 		<table style='width:100%;border-collapse:collapse;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;'>
 			<thead>{header_row}</thead>
 			<tbody>{''.join(body_rows)}</tbody>
 		</table>
 	</div>
-	<div style='display:flex;gap:14px;font-size:12px;color:#475569;margin-bottom:12px;flex-wrap:wrap;'>
-		<div><span style='display:inline-block;width:12px;height:12px;background:#dcfce7;border:1px solid #86efac;border-radius:3px;vertical-align:middle;margin-right:4px;'></span> <b>Yeşil (✔):</b> Yapıldı / Tamamlandı</div>
-		<div><span style='display:inline-block;width:12px;height:12px;background:#fee2e2;border:1px solid #fca5a5;border-radius:3px;vertical-align:middle;margin-right:4px;'></span> <b>Kırmızı (✖):</b> Yaşı Gelmiş / Gecikmiş Eksik Doz</div>
-		<div><span style='display:inline-block;width:12px;height:12px;background:#f1f5f9;border:1px solid #cbd5e1;border-radius:3px;vertical-align:middle;margin-right:4px;'></span> <b>Gri (⏳):</b> Yaşı Henüz Gelmemiş Gelecek Doz</div>
+	<div style='display:flex;gap:14px;font-size:12px;color:var(--text-muted);margin-bottom:12px;flex-wrap:wrap;'>
+		<div><span style='display:inline-block;width:12px;height:12px;background:var(--status-success-bg);border:1px solid var(--status-success-border);border-radius:3px;vertical-align:middle;margin-right:4px;'></span> <b>Yeşil (✔):</b> Yapıldı / Tamamlandı</div>
+		<div><span style='display:inline-block;width:12px;height:12px;background:var(--status-danger-bg);border:1px solid var(--status-danger-border);border-radius:3px;vertical-align:middle;margin-right:4px;'></span> <b>Kırmızı (✖):</b> Yaşı Gelmiş / Gecikmiş Eksik Doz</div>
+		<div><span style='display:inline-block;width:12px;height:12px;background:var(--status-neutral-bg);border:1px solid var(--status-neutral-border);border-radius:3px;vertical-align:middle;margin-right:4px;'></span> <b>Gri (⏳):</b> Yaşı Henüz Gelmemiş Gelecek Doz</div>
 	</div>
 	"""
 	return table_html
@@ -16903,58 +16950,6 @@ def compile_person_clinical_facts(person_id: int) -> str:
 	return "\n".join(facts) if facts else "Henüz doğrulanmış sağlık profili, ölçüm veya revir kaydı bulunmuyor."
 
 
-_AUTO_CLINICAL_FACT_PREFIXES: tuple[str, ...] = (
-	"henüz doğrulanmış sağlık profili",
-	"sağlık profili",
-	"alerji:",
-	"alerjiler:",
-	"kronik durum",
-	"kronik hastalık",
-	"düzenli ilaç",
-	"kan grubu:",
-	"acil not",
-	"görme / gözlük",
-	"işitme:",
-	"saç / hijyen",
-	"özel gereksinim",
-	"engellilik",
-	"tıbbi cihaz",
-	"yutma / diyet",
-	"antropometrik ölçüm (",
-	"son ölçümler (",
-	"vital bulgular (",
-	"tahlil (",
-	"revir ziyareti (",
-)
-
-
-def sanitize_nanda_facts_for_template(raw_facts: str, compiled_facts: str = "") -> str:
-	"""NANDA-I bakım planını şablona dönüştürürken öğrenciye özgü kişisel klinik geçmiş satırlarını temizler."""
-	txt = str(raw_facts or "").strip()
-	if not txt:
-		return ""
-	for marker in ("[Klinik Protokol Olgusu]:", "[Şablon Klinik Olgusu]:"):
-		if marker in txt:
-			txt = txt.split(marker, 1)[1].strip()
-			break
-	comp = str(compiled_facts or "").strip()
-	if comp and txt.startswith(comp):
-		txt = txt[len(comp):].strip()
-	comp_lines = {ln.strip() for ln in comp.splitlines() if ln.strip()}
-	kept_lines: list[str] = []
-	for line in txt.splitlines():
-		s = line.strip()
-		if not s:
-			continue
-		if s in comp_lines:
-			continue
-		low = s.replace("İ", "i").replace("I", "ı").lower()
-		if any(low.startswith(pfx) for pfx in _AUTO_CLINICAL_FACT_PREFIXES):
-			continue
-		kept_lines.append(s)
-	return "\n".join(kept_lines).strip()
-
-
 def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 	app_cfg = get_app_settings()
 	default_nurse = app_cfg.get("nurse_name", "Okul Revir Sorumlusu")
@@ -16963,7 +16958,6 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 	# Session state keys for this person
 	k_diag = f"{prefix}_diag_{person_id}"
 	k_facts = f"{prefix}_facts_{person_id}"
-	k_facts_auto = f"{prefix}_facts_last_auto_{person_id}"
 	k_goals = f"{prefix}_goals_{person_id}"
 	k_interv = f"{prefix}_interv_{person_id}"
 	k_mon = f"{prefix}_mon_{person_id}"
@@ -16971,19 +16965,11 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 	k_rev = f"{prefix}_rev_{person_id}"
 	k_stat = f"{prefix}_stat_{person_id}"
 
-	# Initialize defaults & auto-refresh stale unmodified clinical facts when profile/measurements update
+	# Initialize defaults in session state if not set
 	if k_diag not in ui.session_state:
 		ui.session_state[k_diag] = ""
-	prev_auto_facts = ui.session_state.get(k_facts_auto)
-	cur_facts_val = ui.session_state.get(k_facts)
-	if (
-		k_facts not in ui.session_state
-		or not str(cur_facts_val or "").strip()
-		or cur_facts_val == prev_auto_facts
-		or str(cur_facts_val).strip() == "Henüz doğrulanmış sağlık profili, ölçüm veya revir kaydı bulunmuyor."
-	):
+	if k_facts not in ui.session_state:
 		ui.session_state[k_facts] = compiled_facts
-	ui.session_state[k_facts_auto] = compiled_facts
 	if k_goals not in ui.session_state:
 		ui.session_state[k_goals] = ""
 	if k_interv not in ui.session_state:
@@ -17297,10 +17283,7 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 						schema_fields=[],
 						default_values={
 							"diagnosis": cur_diag_v,
-							"observed_facts": sanitize_nanda_facts_for_template(
-								str(ui.session_state.get(k_facts) or ""),
-								compiled_facts,
-							),
+							"observed_facts": str(ui.session_state.get(k_facts) or "").strip(),
 							"goals": str(ui.session_state.get(k_goals) or "").strip(),
 							"interventions": str(ui.session_state.get(k_interv) or "").strip(),
 							"monitoring": str(ui.session_state.get(k_mon) or "").strip(),
@@ -17329,18 +17312,21 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 		return
 
 	status_badge_colors = {
-		"Aktif - İzlemde": ("#16a34a", "#f0fdf4"),
-		"Taslak - Uzman İncelemesi Gerekli": ("#d97706", "#fffbeb"),
-		"Uzman Değerlendirmesi Tamamlandı": ("#0284c7", "#f0f9ff"),
-		"Tamamlandı - Hedefe Ulaşıldı": ("#0d9488", "#f0fdfa"),
-		"İptal / İhtiyaç Kalmadı": ("#64748b", "#f8fafc"),
+		"Aktif - İzlemde": ("var(--status-success-text)", "var(--status-success-bg)", "var(--status-success-border)"),
+		"Taslak - Uzman İncelemesi Gerekli": ("var(--status-warning-text)", "var(--status-warning-bg)", "var(--status-warning-border)"),
+		"Uzman Değerlendirmesi Tamamlandı": ("var(--status-info-text)", "var(--status-info-bg)", "var(--status-info-border)"),
+		"Tamamlandı - Hedefe Ulaşıldı": ("var(--teal)", "var(--mint)", "var(--teal)"),
+		"İptal / İhtiyaç Kalmadı": ("var(--text-muted)", "var(--status-neutral-bg)", "var(--status-neutral-border)"),
 	}
 
 	if is_section_visible("care_active_plans"):
 		for p in plans:
 			p_id = p["id"]
 			p_stat = p["status"] or "Aktif - İzlemde"
-			fg_col, bg_col = status_badge_colors.get(p_stat, ("#475569", "#f1f5f9"))
+			fg_col, bg_col, bd_col = status_badge_colors.get(
+				p_stat,
+				("var(--status-neutral-text)", "var(--status-neutral-bg)", "var(--status-neutral-border)"),
+			)
 			first_line_diag = (p['nursing_diagnosis'] or '').split('\n')[0]
 			card_title = f"{p['created_at'][:10]} · {first_line_diag[:60]}..." if len(first_line_diag) > 60 else f"{p['created_at'][:10]} · {first_line_diag or 'Tanı Girilmedi'}"
 
@@ -17348,8 +17334,8 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 				h_c1, h_c2, h_c3, h_c4 = ui.columns([2.35, 1.0, 1.05, 0.9])
 				with h_c1:
 					ui.markdown(
-						f"<span style='background-color:{bg_col}; color:{fg_col}; font-weight:600; padding:3px 10px; border-radius:12px; border:1px solid {fg_col}; font-size:12px;'>● {p_stat}</span> &nbsp; "
-						f"<small style='color:#64748b;'>Tarih: {p['created_at']} · Sorumlu: <b>{p['reviewed_by'] or 'Belirtilmedi'}</b></small>",
+						f"<span style='background-color:{bg_col}; color:{fg_col}; font-weight:600; padding:3px 10px; border-radius:12px; border:1px solid {bd_col}; font-size:12px;'>● {p_stat}</span> &nbsp; "
+						f"<small style='color:var(--text-muted);'>Tarih: {p['created_at']} · Sorumlu: <b>{p['reviewed_by'] or 'Belirtilmedi'}</b></small>",
 						unsafe_allow_html=True
 					)
 				with h_c2:
@@ -17378,10 +17364,7 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 							schema_fields=[],
 							default_values={
 								"diagnosis": str(p["nursing_diagnosis"] or ""),
-								"observed_facts": sanitize_nanda_facts_for_template(
-									str(p["observed_facts"] or ""),
-									compiled_facts,
-								),
+								"observed_facts": str(p["observed_facts"] or ""),
 								"goals": str(p["goals"] or ""),
 								"interventions": str(p["interventions"] or ""),
 								"monitoring": str(p["monitoring"] or ""),
@@ -17425,20 +17408,6 @@ def render_care_plan_mode_hub(person_id: int, prefix: str = "cp") -> None:
 	default_nurse = app_cfg.get("nurse_name", "Okul Revir Sorumlusu")
 	mode_key = f"{prefix}_care_mode_{person_id}"
 	tbase = f"{prefix}_tplm_{person_id}"
-	obase = f"{prefix}_omh_{person_id}"
-	last_pid_key = f"{prefix}_care_hub_active_pid"
-	last_mode_key = f"{prefix}_care_hub_last_mode_{person_id}"
-
-	# Başka bir öğrenciye geçildiğinde önceki öğrencinin açık düzenleme kilitlerini temizle
-	prev_hub_pid = ui.session_state.get(last_pid_key)
-	if prev_hub_pid is not None and prev_hub_pid != person_id:
-		old_ob = f"{prefix}_omh_{prev_hub_pid}"
-		old_tb = f"{prefix}_tplm_{prev_hub_pid}"
-		ui.session_state.pop(f"{old_ob}_edit_id", None)
-		ui.session_state.pop(f"{old_tb}_rec_edit_id", None)
-		ocare._reset_template_builder_state(old_tb)
-	ui.session_state[last_pid_key] = person_id
-
 	if mode_key not in ui.session_state:
 		ui.session_state[mode_key] = ocare.CARE_PLAN_MODE_OPTIONS[0]
 
@@ -17455,30 +17424,14 @@ def render_care_plan_mode_hub(person_id: int, prefix: str = "cp") -> None:
 		with tb_c2:
 			if ui.button("➕ Yeni Şablon Oluştur", key=f"{prefix}_tb_new_tpl_{person_id}", use_container_width=True):
 				ocare._reset_template_builder_state(tbase)
-				ui.session_state.pop(f"{obase}_edit_id", None)
-				ui.session_state.pop(f"{tbase}_rec_edit_id", None)
 				ui.session_state[f"{tbase}_focus"] = "build"
 				ui.session_state[mode_key] = "⭐ Şablonlarım"
-				ui.session_state[last_mode_key] = "⭐ Şablonlarım"
 				ui.rerun(scope="fragment")
 		with tb_c3:
 			if ui.button("📋 Şablon Kullan", key=f"{prefix}_tb_use_tpl_{person_id}", use_container_width=True):
-				ui.session_state.pop(f"{obase}_edit_id", None)
-				ui.session_state.pop(f"{tbase}_rec_edit_id", None)
 				ui.session_state[f"{tbase}_focus"] = "use"
 				ui.session_state[mode_key] = "⭐ Şablonlarım"
-				ui.session_state[last_mode_key] = "⭐ Şablonlarım"
 				ui.rerun(scope="fragment")
-
-	# Sekme değiştiğinde terk edilen sekmedeki yarım kalan düzenleme kilidini sıfırla
-	prev_mode_val = ui.session_state.get(last_mode_key)
-	if prev_mode_val is not None and prev_mode_val != selected_mode:
-		if prev_mode_val == "🌐 Omaha Sistemi":
-			ui.session_state.pop(f"{obase}_edit_id", None)
-		elif prev_mode_val == "⭐ Şablonlarım":
-			ui.session_state.pop(f"{tbase}_rec_edit_id", None)
-			ocare._reset_template_builder_state(tbase)
-	ui.session_state[last_mode_key] = selected_mode
 
 	def _omaha_ai_bundle(pid: int) -> dict[str, Any]:
 		ai_on, ai_key, ai_model = _get_active_gemini_config()
@@ -24091,17 +24044,17 @@ def render_medication_tracker() -> None:
 								else:
 									if dose["log_status"] == "Verildi":
 										ui.markdown(
-											f"""<div style='background: #dcfce7; color: #166534; padding: 6px 10px; border-radius: 6px; font-size: 0.85rem; font-weight: 600; text-align: center;'>
+											f"""<div style='background:var(--status-success-bg);color:var(--status-success-text);border:1px solid var(--status-success-border);padding:6px 10px;border-radius:6px;font-size:0.85rem;font-weight:600;text-align:center;'>
 												✅ Verildi ({html.escape(str(dose.get('given_time') or '-'))})<br>
-												<span style='font-size: 0.75rem; font-weight: normal;'>{html.escape(str(dose.get('administered_by') or ''))}</span>
+												<span style='font-size:0.75rem;font-weight:normal;'>{html.escape(str(dose.get('administered_by') or ''))}</span>
 											</div>""",
 											unsafe_allow_html=True
 										)
 									else:
 										ui.markdown(
-											f"""<div style='background: #fee2e2; color: #991b1b; padding: 6px 10px; border-radius: 6px; font-size: 0.85rem; font-weight: 600; text-align: center;'>
+											f"""<div style='background:var(--status-danger-bg);color:var(--status-danger-text);border:1px solid var(--status-danger-border);padding:6px 10px;border-radius:6px;font-size:0.85rem;font-weight:600;text-align:center;'>
 												⚠️ {html.escape(str(dose['log_status']))}<br>
-												<span style='font-size: 0.75rem; font-weight: normal;'>{html.escape(str(dose.get('log_notes') or ''))}</span>
+												<span style='font-size:0.75rem;font-weight:normal;'>{html.escape(str(dose.get('log_notes') or ''))}</span>
 											</div>""",
 											unsafe_allow_html=True
 										)
@@ -24241,9 +24194,9 @@ def render_medication_tracker() -> None:
 							ui.markdown(f"<span style='color: #ef4444; font-size: 0.8rem;'>🚨 Alerji: {html.escape(mask_kvkk_value(m_item['allergies'], 'medical'))}</span>", unsafe_allow_html=True)
 						# SKT Warning Badge on the student side
 						if exp_days_left is not None and exp_days_left < 0:
-							ui.markdown(f"<div style='background:#fee2e2;color:#991b1b;border:1px solid #f87171;padding:2px 8px;border-radius:4px;font-size:11.5px;font-weight:700;margin-top:4px;'>🚨 İLAÇ SKT DOLDU ({exp_formatted})</div>", unsafe_allow_html=True)
+							ui.markdown(f"<div style='background:var(--status-danger-bg);color:var(--status-danger-text);border:1px solid var(--status-danger-border);padding:2px 8px;border-radius:4px;font-size:11.5px;font-weight:700;margin-top:4px;'>🚨 İLAÇ SKT DOLDU ({exp_formatted})</div>", unsafe_allow_html=True)
 						elif exp_days_left is not None and exp_days_left <= 7:
-							ui.markdown(f"<div style='background:#fffbeb;color:#b45309;border:1px solid #fde68a;padding:2px 8px;border-radius:4px;font-size:11.5px;font-weight:700;margin-top:4px;'>⚠️ SKT'ye {exp_days_left} Gün Kaldı ({exp_formatted})</div>", unsafe_allow_html=True)
+							ui.markdown(f"<div style='background:var(--status-warning-bg);color:var(--status-warning-text);border:1px solid var(--status-warning-border);padding:2px 8px;border-radius:4px;font-size:11.5px;font-weight:700;margin-top:4px;'>⚠️ SKT'ye {exp_days_left} Gün Kaldı ({exp_formatted})</div>", unsafe_allow_html=True)
 
 					with mc_2:
 						if ui.button(

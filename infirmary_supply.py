@@ -1606,9 +1606,9 @@ def render_infirmary_supply_studio(ctx_api: dict[str, Any]) -> None:
                                 ui.markdown(f"**{html.escape(it['item_name'])}**", unsafe_allow_html=True)
                                 ui.caption(f"{' · '.join(badges)} | 📁 {it.get('category') or 'Diğer'}")
                                 ui.markdown(
-                                    f"<div style='font-size:18px;font-weight:800;color:#0f172a;margin:2px 0;'>"
-                                    f"{qty_f:g} <span style='font-size:12px;font-weight:600;color:#64748b;'>{html.escape(it.get('unit') or 'Adet')}</span>"
-                                    f" <span style='font-size:11px;font-weight:500;color:#64748b;'>(Eşik: {thr_f:g} / Hedef: {tgt_f:g})</span></div>",
+                                    f"<div style='font-size:18px;font-weight:800;color:var(--text-heading);margin:2px 0;'>"
+                                    f"{qty_f:g} <span style='font-size:12px;font-weight:600;color:var(--text-muted);'>{html.escape(it.get('unit') or 'Adet')}</span>"
+                                    f" <span style='font-size:11px;font-weight:500;color:var(--text-muted);'>(Eşik: {thr_f:g} / Hedef: {tgt_f:g})</span></div>",
                                     unsafe_allow_html=True,
                                 )
                                 loc_s = _clean_text(it.get("storage_location")) or "—"

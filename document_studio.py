@@ -2210,7 +2210,7 @@ def _render_overlay_and_signature_controls(
 
 	# 2. Seçili A4 Konumuna Hızlı Metin Ekleme
 	with ui.container(border=True):
-		ui.markdown(f"##### ➕ A4 Konuma Yazı Ekle &nbsp;<small style='color:#0f766e;'>(📍 X:%{cur_xp:.0f} · Y:%{cur_yp:.0f})</small>", unsafe_allow_html=True)
+		ui.markdown(f"##### ➕ A4 Konuma Yazı Ekle &nbsp;<small style='color:var(--teal);'>(📍 X:%{cur_xp:.0f} · Y:%{cur_yp:.0f})</small>", unsafe_allow_html=True)
 		m_lbl = ui.text_input("Etiket", value="Serbest Metin", key=f"{ns}_man_lbl")
 		m_val = ui.text_input("Yazılacak Metin", placeholder="Sol A4 kâğıda tıklayıp buraya metin yazın (Örn: ✓, Ad Soyad, Açıklama...)", key=f"{ns}_man_val")
 		mc1, mc2, mc3 = ui.columns(3)
@@ -2252,7 +2252,7 @@ def _render_overlay_and_signature_controls(
 
 	# 3. PNG İmza Yükleme, Kurum İmza Kütüphanesi ve A4 Sayfaya Damgalama
 	with ui.container(border=True):
-		ui.markdown(f"##### 🖋️ PNG İmza / Kaşe At &nbsp;<small style='color:#6d28d9;'>(📍 Hedef: X:%{cur_xp:.0f} · Y:%{cur_yp:.0f})</small>", unsafe_allow_html=True)
+		ui.markdown(f"##### 🖋️ PNG İmza / Kaşe At &nbsp;<small style='color:var(--status-purple-text);'>(📍 Hedef: X:%{cur_xp:.0f} · Y:%{cur_yp:.0f})</small>", unsafe_allow_html=True)
 		saved_sigs = list_saved_signatures(evrak_dir)
 		sig_up = ui.file_uploader(
 			"PNG veya Fotoğraf İmza Yükle (.png / .jpg)",
@@ -2285,7 +2285,7 @@ def _render_overlay_and_signature_controls(
 		if chosen_sig_bytes:
 			b64_prev = _b64.b64encode(chosen_sig_bytes).decode("ascii")
 			ui.markdown(
-				f"<div style='background:#f8fafc;border:1px dashed #cbd5e1;border-radius:8px;padding:6px;text-align:center;margin:4px 0;'>"
+				f"<div style='background:var(--surface-subtle);border:1px dashed var(--line);border-radius:8px;padding:6px;text-align:center;margin:4px 0;'>"
 				f"<img src='data:image/png;base64,{b64_prev}' style='max-height:56px;max-width:100%;object-fit:contain;' alt='İmza Önizleme'/>"
 				f"</div>",
 				unsafe_allow_html=True,
