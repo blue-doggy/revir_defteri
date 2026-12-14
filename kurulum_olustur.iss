@@ -4,14 +4,14 @@
 ;
 ; Ön Koşul:
 ;   Önce PyInstaller ile "dist\RevirDefteri" klasörünü oluşturun:
-;     pyinstaller build_exe.spec --noconfirm --clean
+;     pyinstaller RevirDefteri.spec --clean -y
 ;
 ; Derleme (Inno Setup Compiler 6 ile):
 ;   ISCC.exe kurulum_olustur.iss
 ; ============================================================================
 
 #define MyAppName "Okul Revir Defteri"
-#define MyAppVersion "1.68.1"
+#define MyAppVersion "1.68.2"
 #define MyAppPublisher "Okul Sağlığı & Revir Bilgi Sistemi"
 #define MyAppExeName "RevirDefteri.exe"
 #define SourceDistDir "dist\RevirDefteri"

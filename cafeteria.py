@@ -12247,11 +12247,6 @@ def _calc_live_invoice_details(
 	return detail_rows, round(sub_v, 2), round(vat_v, 2), round(tot_sum, 2), valid_n
 
 
-def _calc_live_invoice_totals(rows_in: list[dict[str, Any]]) -> tuple[float, float, float, int]:
-	_, sub_v, vat_v, tot_v, valid_n = _calc_live_invoice_details(rows_in, price_mode="unit")
-	return sub_v, vat_v, tot_v, valid_n
-
-
 def _render_invoice_editor_body(
 	ctx_api: dict[str, Any],
 	*,

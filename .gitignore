@@ -48,3 +48,4 @@ scratch/
 # Microsoft Store MSIX build ciktilari
 build/
 installer/*.msix
+.DS_Store

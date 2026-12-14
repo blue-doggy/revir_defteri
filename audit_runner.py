@@ -748,7 +748,13 @@ def run_suite_9(rep: AuditReport) -> None:
     s = "Suite 9"
     # Verify architectural reality: streamlit is NOT imported
     uses_st = "streamlit" in sys.modules or "import streamlit" in (PROJECT_ROOT / "persantil.py").read_text(encoding="utf-8")
-    rep.warn(s, "UI Engine Verification (Prompt mentioned Streamlit AppTest)", f"Codebase migrated from Streamlit to native revir_ui (streamlit_imported={uses_st}); executing revir_ui.run_action_headless across all {len(app.PAGES)} pages.", severity="P2")
+    rep.check(
+        s,
+        "Native revir_ui UI Engine Verification (zero Streamlit dependency)",
+        not uses_st,
+        f"streamlit_imported={uses_st}; executing revir_ui.run_action_headless across all {len(app.PAGES)} pages.",
+        severity="P1",
+    )
 
     with sandbox_env():
         app.initialize_db()

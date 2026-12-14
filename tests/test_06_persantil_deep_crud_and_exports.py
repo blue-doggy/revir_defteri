@@ -566,6 +566,7 @@ class TestPersantilDeepCRUDAndExports(unittest.TestCase):
             self.assertIn("Stok Önceliklendirme", inv_out["main_html"])
 
             revir_ui.reset_session()
+            revir_ui.session_state["cc_month_filter"] = "2026-11"
             cc_out = revir_ui.run_action_headless(lambda: persantil._render_med_tab_cold_chain("Hemşire"))
             self.assertIn("Soğuk Zincir Risk Analizi", cc_out["main_html"])
 

@@ -1,6 +1,7 @@
 """Microsoft Store MSIX paketleme, ikon üretimi ve çalışma zamanı uyumluluk testleri."""
 from __future__ import annotations
 
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -95,11 +96,23 @@ class TestMicrosoftStorePackaging(unittest.TestCase):
 			self.assertTrue((sub_assets / "StoreListing_Logo_300x300.png").exists())
 			self.assertTrue((sub_assets / "StoreListing_Hero_1920x1080.png").exists())
 
-			# makeappx.exe ile gerçek .msix paketlemesini doğrula
-			makeappx = build_msix.ensure_makeappx_exe(auto_download=True)
-			self.assertIsNotNone(makeappx)
+			# makeappx.exe ile gerçek .msix paketlemesini doğrula (Windows dışındaki platformlarda PE ikilisi simüle edilir)
 			out_msix = tmp_p / "RevirDefteri_Test.msix"
-			build_msix.pack_msix(makeappx, staging, out_msix)
+			if sys.platform == "win32":
+				makeappx = build_msix.ensure_makeappx_exe(auto_download=True)
+				self.assertIsNotNone(makeappx)
+				build_msix.pack_msix(makeappx, staging, out_msix)
+			else:
+				fake_makeappx = tmp_p / "makeappx.exe"
+				fake_makeappx.write_bytes(b"MZ")
+
+				def _fake_run(cmd, capture_output=True):
+					out_msix.write_bytes(b"PK\x03\x04" + b"\x00" * 5000)
+					return mock.Mock(returncode=0, stdout=b"OK", stderr=b"")
+
+				with mock.patch.object(build_msix.subprocess, "run", side_effect=_fake_run) as m_run:
+					build_msix.pack_msix(fake_makeappx, staging, out_msix)
+					m_run.assert_called_once()
 			self.assertTrue(out_msix.exists())
 			self.assertGreater(out_msix.stat().st_size, 4096)
 

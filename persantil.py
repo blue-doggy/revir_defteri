@@ -143,7 +143,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.68.1"
+_DEFAULT_APP_VERSION = "1.68.2"
 
 CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
 
@@ -3019,6 +3019,7 @@ _YEAR_FRESH_TABLES: tuple[str, ...] = (
 	"dorm_residents",
 	"dorm_hygiene_support_stock",
 	"cafeteria_cash_ledger",
+	"cafeteria_period_locks",
 	"cafeteria_monthly_fees",
 	"cafeteria_purchase_items",
 	"cafeteria_purchases",
@@ -16950,6 +16951,58 @@ def compile_person_clinical_facts(person_id: int) -> str:
 	return "\n".join(facts) if facts else "Henüz doğrulanmış sağlık profili, ölçüm veya revir kaydı bulunmuyor."
 
 
+_AUTO_CLINICAL_FACT_PREFIXES: tuple[str, ...] = (
+	"henüz doğrulanmış sağlık profili",
+	"sağlık profili",
+	"alerji:",
+	"alerjiler:",
+	"kronik durum",
+	"kronik hastalık",
+	"düzenli ilaç",
+	"kan grubu:",
+	"acil not",
+	"görme / gözlük",
+	"işitme:",
+	"saç / hijyen",
+	"özel gereksinim",
+	"engellilik",
+	"tıbbi cihaz",
+	"yutma / diyet",
+	"antropometrik ölçüm (",
+	"son ölçümler (",
+	"vital bulgular (",
+	"tahlil (",
+	"revir ziyareti (",
+)
+
+
+def sanitize_nanda_facts_for_template(raw_facts: str, compiled_facts: str = "") -> str:
+	"""NANDA-I bakım planını şablona dönüştürürken öğrenciye özgü kişisel klinik geçmiş satırlarını temizler."""
+	txt = str(raw_facts or "").strip()
+	if not txt:
+		return ""
+	for marker in ("[Klinik Protokol Olgusu]:", "[Şablon Klinik Olgusu]:"):
+		if marker in txt:
+			txt = txt.split(marker, 1)[1].strip()
+			break
+	comp = str(compiled_facts or "").strip()
+	if comp and txt.startswith(comp):
+		txt = txt[len(comp):].strip()
+	comp_lines = {ln.strip() for ln in comp.splitlines() if ln.strip()}
+	kept_lines: list[str] = []
+	for line in txt.splitlines():
+		s = line.strip()
+		if not s:
+			continue
+		if s in comp_lines:
+			continue
+		low = s.replace("İ", "i").replace("I", "ı").lower()
+		if any(low.startswith(pfx) for pfx in _AUTO_CLINICAL_FACT_PREFIXES):
+			continue
+		kept_lines.append(s)
+	return "\n".join(kept_lines).strip()
+
+
 def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 	app_cfg = get_app_settings()
 	default_nurse = app_cfg.get("nurse_name", "Okul Revir Sorumlusu")
@@ -16958,6 +17011,7 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 	# Session state keys for this person
 	k_diag = f"{prefix}_diag_{person_id}"
 	k_facts = f"{prefix}_facts_{person_id}"
+	k_facts_auto = f"{prefix}_facts_last_auto_{person_id}"
 	k_goals = f"{prefix}_goals_{person_id}"
 	k_interv = f"{prefix}_interv_{person_id}"
 	k_mon = f"{prefix}_mon_{person_id}"
@@ -16965,11 +17019,19 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 	k_rev = f"{prefix}_rev_{person_id}"
 	k_stat = f"{prefix}_stat_{person_id}"
 
-	# Initialize defaults in session state if not set
+	# Initialize defaults & auto-refresh stale unmodified clinical facts when profile/measurements update
 	if k_diag not in ui.session_state:
 		ui.session_state[k_diag] = ""
-	if k_facts not in ui.session_state:
+	prev_auto_facts = ui.session_state.get(k_facts_auto)
+	cur_facts_val = ui.session_state.get(k_facts)
+	if (
+		k_facts not in ui.session_state
+		or not str(cur_facts_val or "").strip()
+		or cur_facts_val == prev_auto_facts
+		or str(cur_facts_val).strip() == "Henüz doğrulanmış sağlık profili, ölçüm veya revir kaydı bulunmuyor."
+	):
 		ui.session_state[k_facts] = compiled_facts
+	ui.session_state[k_facts_auto] = compiled_facts
 	if k_goals not in ui.session_state:
 		ui.session_state[k_goals] = ""
 	if k_interv not in ui.session_state:
@@ -17283,7 +17345,10 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 						schema_fields=[],
 						default_values={
 							"diagnosis": cur_diag_v,
-							"observed_facts": str(ui.session_state.get(k_facts) or "").strip(),
+							"observed_facts": sanitize_nanda_facts_for_template(
+								str(ui.session_state.get(k_facts) or ""),
+								compiled_facts,
+							),
 							"goals": str(ui.session_state.get(k_goals) or "").strip(),
 							"interventions": str(ui.session_state.get(k_interv) or "").strip(),
 							"monitoring": str(ui.session_state.get(k_mon) or "").strip(),
@@ -17364,7 +17429,10 @@ def render_nanda_care_plan_editor(person_id: int, prefix: str = "cp") -> None:
 							schema_fields=[],
 							default_values={
 								"diagnosis": str(p["nursing_diagnosis"] or ""),
-								"observed_facts": str(p["observed_facts"] or ""),
+								"observed_facts": sanitize_nanda_facts_for_template(
+									str(p["observed_facts"] or ""),
+									compiled_facts,
+								),
 								"goals": str(p["goals"] or ""),
 								"interventions": str(p["interventions"] or ""),
 								"monitoring": str(p["monitoring"] or ""),
@@ -17408,6 +17476,20 @@ def render_care_plan_mode_hub(person_id: int, prefix: str = "cp") -> None:
 	default_nurse = app_cfg.get("nurse_name", "Okul Revir Sorumlusu")
 	mode_key = f"{prefix}_care_mode_{person_id}"
 	tbase = f"{prefix}_tplm_{person_id}"
+	obase = f"{prefix}_omh_{person_id}"
+	last_pid_key = f"{prefix}_care_hub_active_pid"
+	last_mode_key = f"{prefix}_care_hub_last_mode_{person_id}"
+
+	# Başka bir öğrenciye geçildiğinde önceki öğrencinin açık düzenleme kilitlerini temizle
+	prev_hub_pid = ui.session_state.get(last_pid_key)
+	if prev_hub_pid is not None and prev_hub_pid != person_id:
+		old_ob = f"{prefix}_omh_{prev_hub_pid}"
+		old_tb = f"{prefix}_tplm_{prev_hub_pid}"
+		ui.session_state.pop(f"{old_ob}_edit_id", None)
+		ui.session_state.pop(f"{old_tb}_rec_edit_id", None)
+		ocare._reset_template_builder_state(old_tb)
+	ui.session_state[last_pid_key] = person_id
+
 	if mode_key not in ui.session_state:
 		ui.session_state[mode_key] = ocare.CARE_PLAN_MODE_OPTIONS[0]
 
@@ -17424,14 +17506,30 @@ def render_care_plan_mode_hub(person_id: int, prefix: str = "cp") -> None:
 		with tb_c2:
 			if ui.button("➕ Yeni Şablon Oluştur", key=f"{prefix}_tb_new_tpl_{person_id}", use_container_width=True):
 				ocare._reset_template_builder_state(tbase)
+				ui.session_state.pop(f"{obase}_edit_id", None)
+				ui.session_state.pop(f"{tbase}_rec_edit_id", None)
 				ui.session_state[f"{tbase}_focus"] = "build"
 				ui.session_state[mode_key] = "⭐ Şablonlarım"
+				ui.session_state[last_mode_key] = "⭐ Şablonlarım"
 				ui.rerun(scope="fragment")
 		with tb_c3:
 			if ui.button("📋 Şablon Kullan", key=f"{prefix}_tb_use_tpl_{person_id}", use_container_width=True):
+				ui.session_state.pop(f"{obase}_edit_id", None)
+				ui.session_state.pop(f"{tbase}_rec_edit_id", None)
 				ui.session_state[f"{tbase}_focus"] = "use"
 				ui.session_state[mode_key] = "⭐ Şablonlarım"
+				ui.session_state[last_mode_key] = "⭐ Şablonlarım"
 				ui.rerun(scope="fragment")
+
+	# Sekme değiştiğinde terk edilen sekmedeki yarım kalan düzenleme kilidini sıfırla
+	prev_mode_val = ui.session_state.get(last_mode_key)
+	if prev_mode_val is not None and prev_mode_val != selected_mode:
+		if prev_mode_val == "🌐 Omaha Sistemi":
+			ui.session_state.pop(f"{obase}_edit_id", None)
+		elif prev_mode_val == "⭐ Şablonlarım":
+			ui.session_state.pop(f"{tbase}_rec_edit_id", None)
+			ocare._reset_template_builder_state(tbase)
+	ui.session_state[last_mode_key] = selected_mode
 
 	def _omaha_ai_bundle(pid: int) -> dict[str, Any]:
 		ai_on, ai_key, ai_model = _get_active_gemini_config()
@@ -26548,158 +26646,6 @@ def render_screening_import_section(target_class: str | None = None) -> None:
 		target_class=target_class,
 		key_prefix="scr_imp",
 	)
-	return
-
-
-def _legacy_render_screening_import_section(target_class: str | None = None) -> None:
-	ui.markdown("### 📥 Toplu Tarama Verisi İçe Aktar (Excel / Word / CSV / Resim-OCR)")
-	ui.caption("Öğrencilerin sınıf, boy, kilo, cinsiyet ve doğum tarihi tarama verilerini Excel (.xlsx, .xls), Word (.docx), CSV (.csv) veya liste fotoğrafları (.png, .jpg) üzerinden topluca sisteme aktarın.")
-
-	card_key = f"scr_imp_{target_class or 'all'}"
-	col_up, col_info = ui.columns([2.2, 1.3])
-
-	with col_up:
-		uploaded_file = ui.file_uploader(
-			"Tarama Listesi Dosyasını (.xlsx, .xls, .docx, .csv) veya Fotoğrafını (.png, .jpg) Seçin",
-			type=["xlsx", "xls", "docx", "csv", "png", "jpg", "jpeg"],
-			key=f"uploader_{card_key}"
-		)
-
-		c_date, c_nurse = ui.columns(2)
-		app_cfg = get_app_settings()
-		def_nurse = app_cfg.get("nurse_name", "Okul Revir Sorumlusu")
-		scr_date_val = c_date.date_input("🗓️ Tarama Tarihi", value=date.today(), key=f"date_{card_key}")
-		scr_nurse_val = c_nurse.text_input("👩‍⚕️ Taramayı Yapan Yetkili", value=def_nurse, key=f"nurse_{card_key}")
-
-	with col_info:
-		ui.markdown("##### 📄 Format & Örnek Excel")
-		ui.caption("Beklenen sütun başlıkları ve sırası:")
-		ui.code("Sınıf, Ad Soyad, Cinsiyet, Doğum Tarihi, Boy (cm), Kilo (kg)", language="text")
-		ui.caption("💡 Belge veya liste fotoğrafı yüklendiğinde optik karakter tanıma (OCR) motoru görseldeki tabloyu okur.")
-		tpl_bytes = make_screening_import_template()
-		ui.download_button(
-			"📥 Örnek Tarama Excel Şablonunu İndir (.xlsx)",
-			data=tpl_bytes,
-			file_name="ornek_tarama_listesi.xlsx",
-			mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-			key=f"btn_dl_tpl_{card_key}",
-			use_container_width=True,
-		)
-
-	if uploaded_file is not None:
-		try:
-			f_bytes_up = uploaded_file.getvalue()
-			f_name_up = uploaded_file.name
-			f_sig = f"{f_name_up}:{len(f_bytes_up)}"
-			ai_cache_k = f"ai_scr_mapped_{card_key}"
-			is_gai_imp, gai_imp_key, gai_imp_model = _get_active_gemini_config()
-			strict_imp_pdf = str(get_app_settings().get("gemini_strict_kvkk_pdf", "0")).strip() == "1"
-
-			with ui.spinner("Dosya / Görsel işleniyor ve tarama verileri çözümleniyor..."):
-				parsed_rows = parse_screening_file_or_image(f_bytes_up, f_name_up)
-
-			cached_ai = ui.session_state.get(ai_cache_k)
-			use_ai_rows = isinstance(cached_ai, dict) and cached_ai.get("sig") == f_sig and bool(cached_ai.get("rows"))
-			if use_ai_rows:
-				parsed_rows = cached_ai["rows"]
-				ui.info(f"🤖 **AI Karmaşık Tablo Eşleme Etkin:** {cached_ai.get('note', '')}")
-
-			if is_gai_imp:
-				ai_btn_lbl = (
-					"🤖 Sütunları / Birimleri Gemini AI ile Eşle & Normalleştir"
-					if parsed_rows
-					else "🤖 Karmaşık Dosyayı Gemini AI ile Çözümle & Sütunları Eşle"
-				)
-				ab1, ab2 = ui.columns([2.2, 1.0])
-				with ab1:
-					if ui.button(ai_btn_lbl, type="secondary" if parsed_rows else "primary", use_container_width=True, key=f"btn_ai_scr_map_{card_key}"):
-						with ui.spinner("Gemini AI tablo sütunlarını, birimlerini ve satırları akıllı eşliyor..."):
-							ok_am, am_rows, am_note = parse_screening_file_with_ai_fallback(
-								f_bytes_up, f_name_up, gai_imp_key, gai_imp_model, strict_kvkk_pdf=strict_imp_pdf
-							)
-						if ok_am and am_rows:
-							ui.session_state[ai_cache_k] = {"sig": f_sig, "rows": am_rows, "note": am_note}
-							ui.rerun()
-						else:
-							ui.error(f"AI tarama eşleme başarısız: {am_note}")
-				with ab2:
-					if use_ai_rows and ui.button("↩️ Standart Okumaya Dön", use_container_width=True, key=f"btn_ai_scr_reset_{card_key}"):
-						ui.session_state.pop(ai_cache_k, None)
-						ui.rerun()
-
-			if not parsed_rows:
-				ui.warning("⚠️ Yüklenen dosyadan veya görselden geçerli öğrenci tarama satırı tespit edilemedi. Yukarıdaki Gemini AI eşleme butonunu deneyebilir veya sütun başlıklarını kontrol edebilirsiniz.")
-				return
-
-			with connect_db() as connection:
-				db_stus = connection.execute("SELECT id, full_name, sex, birth_date FROM students").fetchall()
-				db_map = {_normalize_name_for_match(s["full_name"]): s for s in db_stus}
-
-			preview_list = []
-			meas_cnt = 0
-			matched_cnt = 0
-			new_cnt = 0
-
-			for r in parsed_rows:
-				fn = r.get("full_name") or ""
-				k = _normalize_name_for_match(fn)
-				stu = db_map.get(k)
-				is_matched = stu is not None
-				if is_matched:
-					matched_cnt += 1
-				else:
-					new_cnt += 1
-
-				h = r.get("height_cm")
-				w = r.get("weight_kg")
-				if h or w:
-					meas_cnt += 1
-
-				bmi_calc = (w / ((h / 100.0) ** 2)) if (h and w and h > 0 and w > 0) else None
-
-				status_badge = "🟢 Kayıtlı Öğrenci" if is_matched else "➕ Yeni Eklenecek"
-				if h or w:
-					action_txt = "📏 Tarama & Ölçüm Kaydedilecek"
-				else:
-					action_txt = "ℹ️ Yalnızca Kimlik Güncellenecek"
-
-				preview_list.append({
-					"Sınıf": r.get("class_name") or (target_class or "—"),
-					"Ad Soyad": fn,
-					"Cinsiyet": r.get("sex") or (stu["sex"] if is_matched else "—"),
-					"Doğum Tarihi": r.get("birth_date") or (stu["birth_date"] if is_matched else "—"),
-					"Boy (cm)": f"{h:.1f}" if h else "—",
-					"Kilo (kg)": f"{w:.2f}" if w else "—",
-					"VKİ": f"{bmi_calc:.1f}" if bmi_calc else "—",
-					"Sistem Durumu": status_badge,
-					"İşlem": action_txt,
-				})
-
-			ui.markdown("---")
-			ui.markdown("##### 🔍 Önizleme ve Veri Özeti")
-			m1, m2, m3, m4 = ui.columns(4)
-			m1.metric("Toplam Satır", len(parsed_rows))
-			m2.metric("Ölçüm İçeren (Boy/Kilo)", meas_cnt)
-			m3.metric("Sistemde Kayıtlı", matched_cnt)
-			m4.metric("Yeni Öğrenci", new_cnt)
-
-			ui.dataframe(pd.DataFrame(preview_list), hide_index=True, use_container_width=True)
-
-			btn_txt = f"🚀 {len(parsed_rows)} Öğrencinin Tarama ve Ölçüm Bilgilerini Sisteme Aktar"
-			if ui.button(btn_txt, type="primary", use_container_width=True, key=f"btn_commit_{card_key}"):
-				with ui.spinner("Öğrenci profilleri, boy-kilo ölçümleri ve sağlık taramaları kaydediliyor..."):
-					upd, scr, add = commit_screening_import(
-						parsed_rows,
-						screening_date=scr_date_val.isoformat(),
-						nurse_name=scr_nurse_val,
-						default_class=target_class,
-					)
-				ui.balloons()
-				ui.success(f"🎉 **Aktarım Başarıyla Tamamlandı!** {scr} öğrencinin boy-kilo ölçümü ve sağlık taraması kaydedildi. {upd} öğrenci bilgisi güncellendi, {add} yeni öğrenci sisteme eklendi.")
-				ui.rerun()
-
-		except Exception as ex:
-			ui.error(f"Dosya / Görsel işleme sırasında hata oluştu: {ex}")
 
 
 BULK_SCREENING_GLASSES_OPTIONS: list[str] = [
