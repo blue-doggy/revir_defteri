@@ -5187,7 +5187,7 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 	cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
 	font-size: 13px; flex-shrink: 0; transition: all 0.15s ease;
 }
-.revir-mp-icon-act:hover { border-color: var(--teal); color: var(--teal); background: var(--mint); }
+.revir-mp-icon-act:hover, .revir-mp-icon-act.active-tog { border-color: var(--teal); color: var(--teal); background: var(--mint); }
 .revir-mp-sel {
 	width: 100%; height: 27px; border-radius: 7px;
 	border: 1px solid var(--line); background: var(--input-bg); color: var(--input-text);
@@ -5251,6 +5251,9 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 }
 .revir-mp-badge.live {
 	color: #dc2626; border-color: rgba(220, 38, 38, 0.32); background: rgba(220, 38, 38, 0.08);
+}
+.revir-mp-badge.connecting {
+	color: var(--teal); border-color: rgba(13, 148, 136, 0.36); background: var(--mint);
 }
 .revir-mp-list-btn {
 	min-width: 32px; height: 34px; padding: 0 6px; border-radius: 8px;
@@ -5329,6 +5332,63 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 .revir-mp-pl-item.active .revir-mp-pl-idx { color: var(--teal); }
 .revir-mp-pl-empty {
 	font-size: 11px; color: var(--text-muted); text-align: center; padding: 12px 6px;
+}
+
+/* Görünür Radyo Kanalları Seçici Çekmecesi */
+.revir-mp-channels-panel {
+	display: none; flex-direction: column; gap: 5px;
+	background: var(--sidebar-bg); border: 1px solid var(--line);
+	border-radius: 9px; padding: 6px; max-height: 268px;
+}
+.revir-mp-channels-panel.open { display: flex; }
+.revir-mp-ch-tabs {
+	display: flex; align-items: center; gap: 3px; flex-wrap: nowrap;
+}
+.revir-mp-ch-tab {
+	flex: 1; min-width: 0; border: 1px solid var(--line); background: var(--card-bg);
+	color: var(--text-muted); font-family: inherit; font-size: 10px; font-weight: 700;
+	padding: 3px 4px; border-radius: 6px; cursor: pointer; white-space: nowrap;
+	overflow: hidden; text-overflow: ellipsis; transition: all 0.12s ease;
+}
+.revir-mp-ch-tab.active {
+	border-color: var(--teal); color: var(--teal); background: var(--mint);
+}
+.revir-mp-ch-bulk {
+	display: flex; align-items: center; justify-content: space-between; gap: 3px;
+}
+.revir-mp-ch-act {
+	flex: 1; border: 1px solid var(--line); background: var(--card-bg); color: var(--text-main);
+	font-family: inherit; font-size: 9.6px; font-weight: 700; padding: 2px 4px;
+	border-radius: 5px; cursor: pointer; white-space: nowrap; transition: all 0.12s ease;
+}
+.revir-mp-ch-act:hover { border-color: var(--teal); color: var(--teal); background: var(--mint); }
+.revir-mp-ch-items {
+	overflow-y: auto; max-height: 164px; display: flex; flex-direction: column; gap: 2px;
+	padding-right: 2px;
+}
+.revir-mp-ch-row {
+	display: flex; align-items: center; gap: 6px; padding: 3px 5px;
+	border-radius: 6px; border: 1px solid transparent; background: var(--card-bg);
+	cursor: pointer; font-size: 10.6px; color: var(--text-main); user-select: none;
+}
+.revir-mp-ch-row:hover { border-color: rgba(13, 148, 136, 0.32); background: var(--mint); }
+.revir-mp-ch-row input[type="checkbox"] {
+	margin: 0; width: 13px; height: 13px; accent-color: var(--teal); cursor: pointer; flex-shrink: 0;
+}
+.revir-mp-ch-meta {
+	flex: 1; min-width: 0; display: flex; flex-direction: column;
+}
+.revir-mp-ch-title {
+	font-size: 10.6px; font-weight: 700; color: var(--text-heading);
+	overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.revir-mp-ch-cat {
+	font-size: 9.2px; color: var(--text-muted);
+	overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.revir-mp-ch-foot {
+	font-size: 9.6px; font-weight: 700; color: var(--text-muted); text-align: center;
+	padding-top: 1px;
 }
 
 .revir-mp-seek-wrap { display: none; align-items: center; }
@@ -8758,7 +8818,7 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 		var MP_STORAGE_KEY = "revir_mp_state_v1";
 		var audioEl = document.getElementById("revir-persistent-audio");
 		var dockEl = null;
-		var mpServerCfg = { visible: false, stations: [], tracks: [], music_folder: "", music_folder_name: "muzikler" };
+		var mpServerCfg = { visible: false, stations: [], all_stations: [], hidden_station_ids: [], tracks: [], music_folder: "", music_folder_name: "muzikler" };
 		var mpState = {
 			mode: "radio",
 			volume: 0.75,
@@ -8769,9 +8829,16 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 			trackId: ""
 		};
 		var playlistQuery = "";
+		var channelsOpen = false;
+		var channelFilterOrigin = "all";
+		var channelSearchQuery = "";
+		var hiddenSaveTimer = null;
 		var shuffleHistory = [];
 		var currentCandidateUrls = [];
 		var currentCandidateIdx = 0;
+		var activePlayAttemptId = 0;
+		var activeCandidateGuardKey = "";
+		var isConnectingStream = false;
 		var isSeeking = false;
 		var lastMediaCmdAt = 0;
 
@@ -8814,7 +8881,27 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 		}
 
 		function getStations() { return Array.isArray(mpServerCfg.stations) ? mpServerCfg.stations : []; }
+		function getAllStations() {
+			if (Array.isArray(mpServerCfg.all_stations) && mpServerCfg.all_stations.length) {
+				return mpServerCfg.all_stations;
+			}
+			return getStations();
+		}
 		function getTracks() { return Array.isArray(mpServerCfg.tracks) ? mpServerCfg.tracks : []; }
+
+		function stationOriginKey(st) {
+			if (!st) return "yerli";
+			if (st.custom || st.origin === "ozel") return "ozel";
+			if (st.origin === "yabanci") return "yabanci";
+			return "yerli";
+		}
+
+		function stationOriginFlag(st) {
+			var k = stationOriginKey(st);
+			if (k === "ozel") return "⭐";
+			if (k === "yabanci") return "🌍";
+			return "🇹🇷";
+		}
 
 		function getActiveStation() {
 			var list = getStations();
@@ -8958,9 +9045,10 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 				stations.forEach(function(st, idx) {
 					if (q && (st.name + " " + (st.category || "")).toLowerCase().indexOf(q) === -1) return;
 					var isActR = !!(activeSt && activeSt.id === st.id);
+					var flagIco = stationOriginFlag(st);
 					htmlParts.push(
 						'<button type="button" class="revir-mp-pl-item' + (isActR ? ' active' : '') + '" data-pl-kind="radio" data-pl-id="' + escHtml(st.id) + '">' +
-							'<span class="revir-mp-pl-thumb">📻</span>' +
+							'<span class="revir-mp-pl-thumb">' + flagIco + '</span>' +
 							'<span class="revir-mp-pl-txt">' +
 								'<span class="revir-mp-pl-name">' + escHtml(st.name) + '</span>' +
 								'<span class="revir-mp-pl-sub">' + escHtml(st.category || "HTTPS 443") + '</span>' +
@@ -8969,9 +9057,107 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 						'</button>'
 					);
 				});
+				if (!htmlParts.length) {
+					htmlParts.push(
+						'<div class="revir-mp-pl-empty">' +
+							(stations.length ? 'Aramaya uygun kanal bulunamadı.' : 'Görünür radyo kanalı seçilmedi. Üstteki ⚙️ simgesiyle listede gözükecek kanalları seçebilirsiniz.') +
+						'</div>'
+					);
+				}
 			}
 
 			itemsEl.innerHTML = htmlParts.join("");
+		}
+
+		function renderChannelManager() {
+			if (!dockEl) return;
+			var panel = dockEl.querySelector("#revir-mp-channels-panel");
+			var chanBtn = dockEl.querySelector("#revir-mp-chan-btn");
+			if (chanBtn) {
+				chanBtn.style.display = (mpState.mode === "radio") ? "inline-flex" : "none";
+				chanBtn.classList.toggle("active-tog", !!(channelsOpen && mpState.mode === "radio"));
+			}
+			if (!panel) return;
+			var isOpen = !!(channelsOpen && mpState.mode === "radio");
+			panel.classList.toggle("open", isOpen);
+			if (!isOpen) return;
+
+			var allSt = getAllStations();
+			var yerliCnt = 0, yabanciCnt = 0, visCnt = 0;
+			allSt.forEach(function(s) {
+				var ok = stationOriginKey(s);
+				if (ok === "yabanci") yabanciCnt += 1;
+				else yerliCnt += 1;
+				if (s.visible !== false) visCnt += 1;
+			});
+
+			panel.querySelectorAll("[data-ch-tab]").forEach(function(tb) {
+				var tk = tb.getAttribute("data-ch-tab");
+				tb.classList.toggle("active", tk === channelFilterOrigin);
+				if (tk === "all") tb.textContent = "Tümü (" + allSt.length + ")";
+				else if (tk === "yerli") tb.textContent = "🇹🇷 Yerli (" + yerliCnt + ")";
+				else if (tk === "yabanci") tb.textContent = "🌍 Yabancı (" + yabanciCnt + ")";
+			});
+
+			var q = (channelSearchQuery || "").trim().toLowerCase();
+			var listEl = panel.querySelector("#revir-mp-ch-items");
+			var footEl = panel.querySelector("#revir-mp-ch-foot");
+			if (footEl) {
+				footEl.textContent = "Listede görünür: " + visCnt + " / " + allSt.length + " kanal";
+			}
+			if (!listEl) return;
+
+			var rowsHtml = [];
+			allSt.forEach(function(st) {
+				var orig = stationOriginKey(st);
+				if (channelFilterOrigin === "yerli" && orig === "yabanci") return;
+				if (channelFilterOrigin === "yabanci" && orig !== "yabanci") return;
+				if (q && (st.name + " " + (st.category || "")).toLowerCase().indexOf(q) === -1) return;
+				var checkedAttr = (st.visible !== false) ? " checked" : "";
+				rowsHtml.push(
+					'<label class="revir-mp-ch-row">' +
+						'<input type="checkbox" data-ch-id="' + escHtml(st.id) + '"' + checkedAttr + '/>' +
+						'<span>' + stationOriginFlag(st) + '</span>' +
+						'<span class="revir-mp-ch-meta">' +
+							'<span class="revir-mp-ch-title">' + escHtml(st.name) + '</span>' +
+							'<span class="revir-mp-ch-cat">' + escHtml(st.category || "MEB Uyumlu HTTPS") + '</span>' +
+						'</span>' +
+					'</label>'
+				);
+			});
+			if (!rowsHtml.length) {
+				rowsHtml.push('<div class="revir-mp-pl-empty">Filtreye uygun kanal bulunamadı.</div>');
+			}
+			listEl.innerHTML = rowsHtml.join("");
+		}
+
+		function syncHiddenStationsToServer(hiddenIds) {
+			var hiddenLookup = {};
+			hiddenIds.forEach(function(id) { hiddenLookup[id] = true; });
+			var allSt = getAllStations().map(function(s) {
+				var copy = Object.assign({}, s);
+				copy.visible = !hiddenLookup[copy.id];
+				return copy;
+			});
+			mpServerCfg.all_stations = allSt;
+			mpServerCfg.hidden_station_ids = hiddenIds.slice();
+			mpServerCfg.stations = allSt.filter(function(s) { return s.visible !== false; });
+			mpServerCfg.station_count = mpServerCfg.stations.length;
+			mpServerCfg.total_station_count = allSt.length;
+
+			renderDockState(true);
+			renderChannelManager();
+
+			if (hiddenSaveTimer) clearTimeout(hiddenSaveTimer);
+			hiddenSaveTimer = setTimeout(function() {
+				postMediaPlayerApi({ action: "set_hidden_stations", hidden_ids: hiddenIds }, function(res) {
+					if (res && res.media_player) {
+						mpServerCfg = res.media_player;
+						renderDockState(true);
+						renderChannelManager();
+					}
+				});
+			}, 260);
 		}
 
 		function ensureDockElement() {
@@ -8990,9 +9176,29 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 							'<button type="button" class="revir-mp-mode-btn active" data-mp-mode="radio">📻 Radyo</button>' +
 							'<button type="button" class="revir-mp-mode-btn" data-mp-mode="folder">🎵 Klasörüm</button>' +
 						'</div>' +
+						'<button type="button" class="revir-mp-icon-act" id="revir-mp-chan-btn" title="Listede Gözükecek Kanalları Ayarla">⚙️</button>' +
 						'<button type="button" class="revir-mp-icon-act" id="revir-mp-aux-btn" title="Çevrimiçi HTTPS Radyoları Yenile">🌐</button>' +
 					'</div>' +
 					'<select class="revir-mp-sel" id="revir-mp-select" aria-label="İstasyon veya Parça Seçin"></select>' +
+					'<div class="revir-mp-channels-panel" id="revir-mp-channels-panel">' +
+						'<div class="revir-mp-ch-tabs">' +
+							'<button type="button" class="revir-mp-ch-tab active" data-ch-tab="all">Tümü</button>' +
+							'<button type="button" class="revir-mp-ch-tab" data-ch-tab="yerli">🇹🇷 Yerli</button>' +
+							'<button type="button" class="revir-mp-ch-tab" data-ch-tab="yabanci">🌍 Yabancı</button>' +
+							'<button type="button" class="revir-mp-pl-close" id="revir-mp-ch-close" title="Kanal Ayarlarını Kapat">✕</button>' +
+						'</div>' +
+						'<div class="revir-mp-pl-hdr">' +
+							'<input type="text" class="revir-mp-pl-search" id="revir-mp-ch-search" placeholder="🔍 Kanal veya tür ara..." autocomplete="off"/>' +
+						'</div>' +
+						'<div class="revir-mp-ch-bulk">' +
+							'<button type="button" class="revir-mp-ch-act" data-ch-bulk="all">✓ Tümü</button>' +
+							'<button type="button" class="revir-mp-ch-act" data-ch-bulk="only_yerli">🇹🇷 Sadece Yerli</button>' +
+							'<button type="button" class="revir-mp-ch-act" data-ch-bulk="only_yabanci">🌍 Sadece Yabancı</button>' +
+							'<button type="button" class="revir-mp-ch-act" data-ch-bulk="none">○ Gizle</button>' +
+						'</div>' +
+						'<div class="revir-mp-ch-items" id="revir-mp-ch-items"></div>' +
+						'<div class="revir-mp-ch-foot" id="revir-mp-ch-foot"></div>' +
+					'</div>' +
 					'<div class="revir-mp-now">' +
 						'<div class="revir-mp-cover" id="revir-mp-cover"><span id="revir-mp-cover-ico">📻</span></div>' +
 						'<div class="revir-mp-meta">' +
@@ -9036,10 +9242,14 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 					if (nextMode && nextMode !== mpState.mode) {
 						var wasPlaying = !!(audioEl && !audioEl.paused);
 						mpState.mode = nextMode;
+						channelsOpen = false;
 						playlistQuery = "";
 						var sInp = dockEl.querySelector("#revir-mp-pl-search");
 						if (sInp) sInp.value = "";
 						saveMpState();
+						activePlayAttemptId += 1;
+						activeCandidateGuardKey = "";
+						isConnectingStream = false;
 						if (audioEl) {
 							audioEl.pause();
 							audioEl.loop = false;
@@ -9055,7 +9265,9 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 			dockEl.querySelector("#revir-mp-list-btn").addEventListener("click", function(e) {
 				e.stopPropagation();
 				mpState.listOpen = !mpState.listOpen;
+				if (mpState.listOpen) channelsOpen = false;
 				saveMpState();
+				renderChannelManager();
 				renderMiniPlaylist();
 				if (mpState.listOpen) {
 					var actEl = dockEl.querySelector(".revir-mp-pl-item.active");
@@ -9063,6 +9275,84 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 						try { actEl.scrollIntoView({ block: "nearest" }); } catch (_se) {}
 					}
 				}
+			});
+
+			dockEl.querySelector("#revir-mp-chan-btn").addEventListener("click", function(e) {
+				e.stopPropagation();
+				channelsOpen = !channelsOpen;
+				if (channelsOpen && mpState.listOpen) {
+					mpState.listOpen = false;
+					saveMpState();
+					renderMiniPlaylist();
+				}
+				renderChannelManager();
+			});
+
+			dockEl.querySelector("#revir-mp-ch-close").addEventListener("click", function(e) {
+				e.stopPropagation();
+				channelsOpen = false;
+				renderChannelManager();
+			});
+
+			dockEl.querySelector("#revir-mp-ch-search").addEventListener("input", function(e) {
+				channelSearchQuery = e.target.value || "";
+				renderChannelManager();
+			});
+
+			dockEl.querySelector("#revir-mp-channels-panel").addEventListener("click", function(e) {
+				var tabBtn = e.target && e.target.closest ? e.target.closest("[data-ch-tab]") : null;
+				if (tabBtn) {
+					e.stopPropagation();
+					channelFilterOrigin = tabBtn.getAttribute("data-ch-tab") || "all";
+					renderChannelManager();
+					return;
+				}
+				var bulkBtn = e.target && e.target.closest ? e.target.closest("[data-ch-bulk]") : null;
+				if (bulkBtn) {
+					e.stopPropagation();
+					var bMode = bulkBtn.getAttribute("data-ch-bulk");
+					var allSt = getAllStations();
+					var nextHidden = [];
+					if (bMode === "all") {
+						nextHidden = [];
+					} else if (bMode === "only_yerli") {
+						allSt.forEach(function(s) {
+							if (stationOriginKey(s) === "yabanci") nextHidden.push(s.id);
+						});
+					} else if (bMode === "only_yabanci") {
+						allSt.forEach(function(s) {
+							if (stationOriginKey(s) !== "yabanci") nextHidden.push(s.id);
+						});
+					} else if (bMode === "none") {
+						var qLow = (channelSearchQuery || "").trim().toLowerCase();
+						var curHiddenMap = {};
+						allSt.forEach(function(s) { if (s.visible === false) curHiddenMap[s.id] = true; });
+						allSt.forEach(function(s) {
+							var orig = stationOriginKey(s);
+							var inTab = (channelFilterOrigin === "all")
+								|| (channelFilterOrigin === "yerli" && orig !== "yabanci")
+								|| (channelFilterOrigin === "yabanci" && orig === "yabanci");
+							var inQ = !qLow || ((s.name + " " + (s.category || "")).toLowerCase().indexOf(qLow) !== -1);
+							if (inTab && inQ) curHiddenMap[s.id] = true;
+						});
+						nextHidden = Object.keys(curHiddenMap);
+					}
+					syncHiddenStationsToServer(nextHidden);
+				}
+			});
+
+			dockEl.querySelector("#revir-mp-ch-items").addEventListener("change", function(e) {
+				var cb = e.target;
+				if (!cb || !cb.getAttribute) return;
+				var cid = cb.getAttribute("data-ch-id");
+				if (!cid) return;
+				var allSt = getAllStations();
+				var nextHidden = [];
+				allSt.forEach(function(s) {
+					var visNow = (s.id === cid) ? !!cb.checked : (s.visible !== false);
+					if (!visNow) nextHidden.push(s.id);
+				});
+				syncHiddenStationsToServer(nextHidden);
 			});
 
 			dockEl.querySelector("#revir-mp-pl-close").addEventListener("click", function(e) {
@@ -9248,13 +9538,41 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 					if (mpState.mode === "radio") {
 						var stations = getStations();
 						var activeSt = getActiveStation();
-						stations.forEach(function(st) {
-							var o = document.createElement("option");
-							o.value = st.id;
-							o.textContent = "📻 " + st.name;
-							if (activeSt && st.id === activeSt.id) o.selected = true;
-							selEl.appendChild(o);
-						});
+						if (!stations.length) {
+							var oEmpty = document.createElement("option");
+							oEmpty.value = "";
+							oEmpty.textContent = "⚙️ Görünür kanal seçilmedi (Kanalları açın)";
+							selEl.appendChild(oEmpty);
+						} else {
+							var groups = { ozel: [], yerli: [], yabanci: [] };
+							stations.forEach(function(st) {
+								groups[stationOriginKey(st)].push(st);
+							});
+							var nonEmptyGroupCount = (groups.ozel.length ? 1 : 0) + (groups.yerli.length ? 1 : 0) + (groups.yabanci.length ? 1 : 0);
+							var appendStOption = function(parentEl, st) {
+								var o = document.createElement("option");
+								o.value = st.id;
+								o.textContent = stationOriginFlag(st) + " " + st.name;
+								if (activeSt && st.id === activeSt.id) o.selected = true;
+								parentEl.appendChild(o);
+							};
+							if (nonEmptyGroupCount > 1) {
+								[
+									["ozel", "⭐ Özel Kanallar (" + groups.ozel.length + ")"],
+									["yerli", "🇹🇷 Yerli Kanallar (" + groups.yerli.length + ")"],
+									["yabanci", "🌍 Yabancı Kanallar (" + groups.yabanci.length + ")"]
+								].forEach(function(gPair) {
+									var listG = groups[gPair[0]];
+									if (!listG.length) return;
+									var og = document.createElement("optgroup");
+									og.label = gPair[1];
+									listG.forEach(function(st) { appendStOption(og, st); });
+									selEl.appendChild(og);
+								});
+							} else {
+								stations.forEach(function(st) { appendStOption(selEl, st); });
+							}
+						}
 					} else {
 						var tracks = getTracks();
 						var activeTr = getActiveTrack();
@@ -9294,12 +9612,17 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 			var subText = "";
 			if (mpState.mode === "radio") {
 				var stNow = getActiveStation();
-				nowText = stNow ? stNow.name : "İstasyon seçin";
-				subText = stNow ? (stNow.category || "MEB Uyumlu HTTPS") : "Radyo";
-				renderCoverSlot("", "📻");
+				nowText = stNow ? stNow.name : "Görünür kanal seçin (⚙️)";
+				subText = stNow ? (stNow.category || "MEB Uyumlu HTTPS") : "Listede gözükecek kanalları ayarlayın";
+				renderCoverSlot("", stNow ? stationOriginFlag(stNow) : "📻");
 				if (badgeEl) {
-					badgeEl.textContent = isPlaying ? "● CANLI" : "RADYO";
+					if (isConnectingStream && !isPlaying) {
+						badgeEl.textContent = "⏳ BAĞLANIYOR";
+					} else {
+						badgeEl.textContent = isPlaying ? "● CANLI" : "RADYO";
+					}
 					badgeEl.classList.toggle("live", isPlaying);
+					badgeEl.classList.toggle("connecting", !!(isConnectingStream && !isPlaying));
 				}
 			} else {
 				var trNow = getActiveTrack();
@@ -9314,6 +9637,7 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 				}
 				if (badgeEl) {
 					badgeEl.classList.remove("live");
+					badgeEl.classList.remove("connecting");
 					if (isPlaying && audioEl && isFinite(audioEl.duration) && audioEl.duration > 0) {
 						badgeEl.textContent = fmtTime(audioEl.currentTime) + " / " + fmtTime(audioEl.duration);
 					} else {
@@ -9332,6 +9656,7 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 			updateVolumeIcons();
 			updateMediaSessionMeta();
 			renderMiniPlaylist();
+			renderChannelManager();
 			syncDesktopTaskbarMedia(isPlaying, nowText, !!(mpServerCfg && mpServerCfg.visible));
 		}
 
@@ -9348,49 +9673,61 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 			} catch (_tbe) {}
 		}
 
-		function startAudioWithCandidates(urls, enableLoop) {
-			if (!audioEl || !urls || !urls.length) return;
+		function tryCandidateAt(attemptId, idx, enableLoop) {
+			if (!audioEl || attemptId !== activePlayAttemptId) return;
+			if (idx >= currentCandidateUrls.length) {
+				isConnectingStream = false;
+				currentCandidateUrls = [];
+				currentCandidateIdx = 0;
+				activeCandidateGuardKey = "";
+				audioEl.pause();
+				if (mpState.mode === "radio") {
+					audioEl.removeAttribute("src");
+					audioEl.load();
+				}
+				renderDockState(false);
+				if (mpState.mode === "radio") {
+					var failedSt = getActiveStation();
+					showToast(
+						"⚠️ Yayın şu an açılamadı" + (failedSt ? " (" + failedSt.name + ")" : "") + ". Kanal listede korundu; tekrar deneyebilir veya başka kanal seçebilirsiniz.",
+						"warn"
+					);
+				} else {
+					showToast("⚠️ Ses dosyası oynatılamadı.", "warn");
+				}
+				return;
+			}
+
+			currentCandidateIdx = idx;
+			var guardKey = attemptId + ":" + idx;
+			activeCandidateGuardKey = guardKey;
+			isConnectingStream = (mpState.mode === "radio");
 			audioEl.loop = !!enableLoop;
-			currentCandidateUrls = urls.slice();
-			currentCandidateIdx = 0;
-			audioEl.src = currentCandidateUrls[0];
+			audioEl.src = currentCandidateUrls[idx];
+			renderDockState(false);
+
+			var advanceOnce = function(isAbortErr) {
+				if (attemptId !== activePlayAttemptId || activeCandidateGuardKey !== guardKey) return;
+				if (isAbortErr && !audioEl.error) return;
+				activeCandidateGuardKey = "";
+				tryCandidateAt(attemptId, idx + 1, enableLoop);
+			};
+
 			var p = audioEl.play();
 			if (p && typeof p.catch === "function") {
-				p.catch(function(_err) {
-					tryNextCandidateOrFail();
+				p.catch(function(err) {
+					advanceOnce(!!(err && err.name === "AbortError"));
 				});
 			}
 		}
 
-		function tryNextCandidateOrFail() {
-			if (!audioEl) return;
-			if (currentCandidateIdx + 1 < currentCandidateUrls.length) {
-				currentCandidateIdx += 1;
-				audioEl.src = currentCandidateUrls[currentCandidateIdx];
-				var p = audioEl.play();
-				if (p && typeof p.catch === "function") {
-					p.catch(function() { tryNextCandidateOrFail(); });
-				}
-				return;
-			}
-			if (mpState.mode === "radio" && Array.isArray(mpServerCfg.stations) && mpServerCfg.stations.length > 0) {
-				var failedSt = getActiveStation();
-				if (failedSt) {
-					mpServerCfg.stations = mpServerCfg.stations.filter(function(s) { return s.id !== failedSt.id; });
-					mpServerCfg.station_count = mpServerCfg.stations.length;
-					mpState.stationId = mpServerCfg.stations.length ? mpServerCfg.stations[0].id : "";
-					saveMpState();
-					renderDockState(true);
-					showToast("⚠️ Çalışmayan kanal listeden çıkarıldı: " + failedSt.name, "warn");
-					return;
-				}
-			}
-			renderDockState(false);
-			if (mpState.mode === "radio") {
-				showToast("⚠️ Radyo akışına bağlanılamadı.", "warn");
-			} else {
-				showToast("⚠️ Ses dosyası oynatılamadı.", "warn");
-			}
+		function startAudioWithCandidates(urls, enableLoop) {
+			if (!audioEl || !urls || !urls.length) return;
+			activePlayAttemptId += 1;
+			var attemptId = activePlayAttemptId;
+			currentCandidateUrls = urls.slice();
+			currentCandidateIdx = 0;
+			tryCandidateAt(attemptId, 0, !!enableLoop);
 		}
 
 		function playCurrentSelection() {
@@ -9418,7 +9755,10 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 
 		function togglePlayPause() {
 			if (!audioEl) return;
-			if (!audioEl.paused && audioEl.currentSrc) {
+			if ((!audioEl.paused && audioEl.currentSrc) || isConnectingStream) {
+				activePlayAttemptId += 1;
+				activeCandidateGuardKey = "";
+				isConnectingStream = false;
 				audioEl.pause();
 				renderDockState(false);
 				return;
@@ -9433,6 +9773,9 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 
 		function stopPlayback() {
 			if (!audioEl) return;
+			activePlayAttemptId += 1;
+			activeCandidateGuardKey = "";
+			isConnectingStream = false;
 			currentCandidateUrls = [];
 			currentCandidateIdx = 0;
 			audioEl.pause();
@@ -9555,6 +9898,10 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 
 		if (audioEl) {
 			audioEl.addEventListener("play", function() { renderDockState(false); });
+			audioEl.addEventListener("playing", function() {
+				isConnectingStream = false;
+				renderDockState(false);
+			});
 			audioEl.addEventListener("pause", function() { renderDockState(false); });
 			audioEl.addEventListener("ended", function() {
 				if (mpState.mode === "folder" && getTracks().length > 0) {
@@ -9564,8 +9911,12 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 				}
 			});
 			audioEl.addEventListener("error", function() {
-				if (currentCandidateUrls.length > 0) {
-					tryNextCandidateOrFail();
+				if (currentCandidateUrls.length > 0 && activePlayAttemptId > 0) {
+					var expectedGuard = activePlayAttemptId + ":" + currentCandidateIdx;
+					if (activeCandidateGuardKey === expectedGuard) {
+						activeCandidateGuardKey = "";
+						tryCandidateAt(activePlayAttemptId, currentCandidateIdx + 1, audioEl.loop);
+					}
 				}
 			});
 			audioEl.addEventListener("timeupdate", function() {
@@ -9642,12 +9993,14 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 				var prevSig = JSON.stringify([
 					mpServerCfg.music_folder,
 					(mpServerCfg.stations || []).map(function(s) { return s.id; }),
+					(mpServerCfg.all_stations || []).map(function(s) { return s.id + ":" + (s.visible === false ? "0" : "1"); }),
 					(mpServerCfg.tracks || []).map(function(t) { return t.id; })
 				]);
 				mpServerCfg = nextCfg;
 				var newSig = JSON.stringify([
 					mpServerCfg.music_folder,
 					(mpServerCfg.stations || []).map(function(s) { return s.id; }),
+					(mpServerCfg.all_stations || []).map(function(s) { return s.id + ":" + (s.visible === false ? "0" : "1"); }),
 					(mpServerCfg.tracks || []).map(function(t) { return t.id; })
 				]);
 				if (!mpServerCfg.visible && audioEl && !audioEl.paused) {

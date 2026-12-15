@@ -61,13 +61,32 @@ class TestMediaPlayerModule(unittest.TestCase):
 		self.assertFalse(media_player.is_meb_safe_stream_url("https://localhost/stream.mp3"))
 		self.assertFalse(media_player.is_meb_safe_stream_url(""))
 
-		# Tüm yerleşik istasyonlar ve yedek URL'ler MEB güvenli olmalı (TRT + Kamu + Lo-Fi / Ambiyans)
-		self.assertGreaterEqual(len(media_player.BUILTIN_MEB_SAFE_STATIONS), 10)
-		builtin_ids = {s["id"] for s in media_player.BUILTIN_MEB_SAFE_STATIONS}
-		self.assertIn("lofi_code_radio", builtin_ids)
-		self.assertIn("lofi_box_radio", builtin_ids)
-		self.assertIn("ambient_sleeping_pill", builtin_ids)
+		# Tüm yerleşik istasyonlar ve yedek URL'ler MEB güvenli olmalı (Zengin Yerli + Yabancı Havuzu)
+		self.assertGreaterEqual(len(media_player.BUILTIN_MEB_SAFE_STATIONS), 40)
+		builtin_ids = [s["id"] for s in media_player.BUILTIN_MEB_SAFE_STATIONS]
+		self.assertEqual(len(builtin_ids), len(set(builtin_ids)), "Tekrarlanan istasyon ID'si olmamalı")
+		yerli_builtins = [s for s in media_player.BUILTIN_MEB_SAFE_STATIONS if s.get("origin") == "yerli"]
+		yabanci_builtins = [s for s in media_player.BUILTIN_MEB_SAFE_STATIONS if s.get("origin") == "yabanci"]
+		self.assertGreaterEqual(len(yerli_builtins), 18)
+		self.assertGreaterEqual(len(yabanci_builtins), 18)
+		builtin_id_set = set(builtin_ids)
+		for expected_id in (
+			"trt_fm",
+			"trt_radyo3",
+			"trt_haber_ses",
+			"vav_radyo",
+			"akra_fm",
+			"trkvz_romantik",
+			"classic_fm_uk",
+			"npr_live",
+			"radio_paradise_mellow",
+			"lofi_code_radio",
+			"lofi_box_radio",
+			"ambient_sleeping_pill",
+		):
+			self.assertIn(expected_id, builtin_id_set)
 		for st in media_player.BUILTIN_MEB_SAFE_STATIONS:
+			self.assertIn(st.get("origin"), {"yerli", "yabanci"})
 			self.assertTrue(media_player.is_meb_safe_stream_url(st["url"]), f"Güvensiz yerleşik istasyon: {st}")
 			for b_url in st.get("backup_urls", []):
 				self.assertTrue(media_player.is_meb_safe_stream_url(b_url), f"Güvensiz yedek URL: {b_url}")
@@ -385,6 +404,61 @@ class TestMediaPlayerModule(unittest.TestCase):
 			persantil.save_app_settings({"show_sidebar_media_player": "0"})
 			res_hidden = revir_ui.run_action_headless(persantil.main, {"action": "init"})
 			self.assertFalse(res_hidden["media_player"]["visible"])
+
+	def test_no_auto_delete_and_channel_visibility_management(self) -> None:
+		# 1. Açılmayan kanalın otomatik silinmesi tamamen iptal edilmiş ve yarış koruması eklenmiş olmalı
+		self.assertNotIn("Çalışmayan kanal listeden çıkarıldı", revir_ui._SHELL_HTML)
+		self.assertNotIn("mpServerCfg.stations.filter(function(s) { return s.id !== failedSt.id; })", revir_ui._SHELL_HTML)
+		self.assertIn("Kanal listede korundu", revir_ui._SHELL_HTML)
+		self.assertIn("activePlayAttemptId", revir_ui._SHELL_HTML)
+		self.assertIn('id="revir-mp-chan-btn"', revir_ui._SHELL_HTML)
+		self.assertIn('id="revir-mp-channels-panel"', revir_ui._SHELL_HTML)
+		self.assertIn("set_hidden_stations", revir_ui._SHELL_HTML)
+
+		# 2. Görünür kanal filtreleme ve SQLite kalıcılığı
+		revir_ui.reset_session()
+		with isolated_real_db() as (_tmp_p, _db_p, _connect):
+			self.assertIn("hidden_radio_stations_json", persantil.DEFAULT_APP_SETTINGS)
+			res_init = revir_ui.run_action_headless(persantil.main, {"action": "init"})
+			mp0 = res_init["media_player"]
+			total_cnt = mp0["total_station_count"]
+			self.assertGreaterEqual(total_cnt, 40)
+			self.assertEqual(mp0["station_count"], total_cnt)
+			self.assertEqual(len(mp0["all_stations"]), total_cnt)
+
+			# Bazı kanalları gizle -> all_stations tam kalmalı, stations ise yalnızca görünürleri içermeli
+			hide_targets = ["trt_fm", "classic_fm_uk", "lofi_code_radio"]
+			act_hide = persantil._handle_media_player_action({
+				"action": "set_hidden_stations",
+				"hidden_ids": hide_targets,
+			})
+			self.assertTrue(act_hide["ok"])
+			mp1 = act_hide["media_player"]
+			self.assertEqual(mp1["total_station_count"], total_cnt)
+			self.assertEqual(mp1["station_count"], total_cnt - len(hide_targets))
+			vis_ids_1 = {s["id"] for s in mp1["stations"]}
+			for hid in hide_targets:
+				self.assertNotIn(hid, vis_ids_1)
+			all_map_1 = {s["id"]: s for s in mp1["all_stations"]}
+			self.assertFalse(all_map_1["trt_fm"]["visible"])
+			self.assertTrue(all_map_1["trt_radyo1"]["visible"])
+
+			# Tekil kanal görünürlük değiştirme (trt_fm yeniden görünür)
+			act_tog = persantil._handle_media_player_action({
+				"action": "toggle_station_visibility",
+				"station_id": "trt_fm",
+				"visible": True,
+			})
+			self.assertTrue(act_tog["ok"])
+			mp2 = act_tog["media_player"]
+			self.assertEqual(mp2["station_count"], total_cnt - 2)
+			self.assertIn("trt_fm", {s["id"] for s in mp2["stations"]})
+
+			# Kalıcılık doğrulaması
+			saved_hidden = media_player.parse_hidden_station_ids_json(
+				persantil.get_app_settings()["hidden_radio_stations_json"]
+			)
+			self.assertEqual(saved_hidden, {"classic_fm_uk", "lofi_code_radio"})
 
 	def test_windows_taskbar_thumbnail_media_toolbar_and_bridge(self) -> None:
 		import threading

@@ -88,10 +88,12 @@ _ALLOW_RELAXED_SSL: bool = False
 
 # Canlı doğrulanmış MEB-Güvenli Yerleşik İstasyon Havuzu (Tamamı standart HTTPS / 443 portu ve aktif akış)
 BUILTIN_MEB_SAFE_STATIONS: list[dict[str, Any]] = [
+	# ======================== YERLİ KANALLAR (20 Kanal) ========================
 	{
 		"id": "trt_fm",
 		"name": "TRT FM",
-		"category": "TRT / Ulusal",
+		"origin": "yerli",
+		"category": "TRT / Ulusal Pop & Müzik",
 		"url": "https://rd-trtfm.medya.trt.com.tr/master.m3u8",
 		"backup_urls": [
 			"https://rd-trtfm.medya.trt.com.tr/master_128.m3u8",
@@ -102,6 +104,7 @@ BUILTIN_MEB_SAFE_STATIONS: list[dict[str, Any]] = [
 	{
 		"id": "trt_radyo1",
 		"name": "TRT Radyo 1",
+		"origin": "yerli",
 		"category": "TRT / Söz & Kültür",
 		"url": "https://rd-trtradyo1.medya.trt.com.tr/master.m3u8",
 		"backup_urls": [
@@ -113,6 +116,7 @@ BUILTIN_MEB_SAFE_STATIONS: list[dict[str, Any]] = [
 	{
 		"id": "trt_radyo3",
 		"name": "TRT Radyo 3 (Klasik & Caz)",
+		"origin": "yerli",
 		"category": "TRT / Klasik & Caz",
 		"url": "https://rd-trtradyo3.medya.trt.com.tr/master.m3u8",
 		"backup_urls": [
@@ -124,6 +128,7 @@ BUILTIN_MEB_SAFE_STATIONS: list[dict[str, Any]] = [
 	{
 		"id": "trt_nagme",
 		"name": "TRT Nağme (Türk Sanat Müziği)",
+		"origin": "yerli",
 		"category": "TRT / Sanat Müziği",
 		"url": "https://rd-trtnagme.medya.trt.com.tr/master.m3u8",
 		"backup_urls": [
@@ -135,6 +140,7 @@ BUILTIN_MEB_SAFE_STATIONS: list[dict[str, Any]] = [
 	{
 		"id": "trt_turku",
 		"name": "TRT Türkü (Türk Halk Müziği)",
+		"origin": "yerli",
 		"category": "TRT / Halk Müziği",
 		"url": "https://rd-trtturku.medya.trt.com.tr/master.m3u8",
 		"backup_urls": [
@@ -144,25 +150,241 @@ BUILTIN_MEB_SAFE_STATIONS: list[dict[str, Any]] = [
 		"is_hls": True,
 	},
 	{
+		"id": "trt_haber_ses",
+		"name": "TRT Haber (Canlı Yayın Sesi)",
+		"origin": "yerli",
+		"category": "TRT / Haber & Gündem",
+		"url": "https://tv-trthaber.medya.trt.com.tr/master_480.m3u8",
+		"backup_urls": [
+			"https://tv-trthaber.medya.trt.com.tr/master.m3u8",
+		],
+		"is_hls": True,
+	},
+	{
+		"id": "trt_muzik_ses",
+		"name": "TRT Müzik (Canlı Yayın Sesi)",
+		"origin": "yerli",
+		"category": "TRT / Türkçe Müzik",
+		"url": "https://tv-trtmuzik.medya.trt.com.tr/master_480.m3u8",
+		"backup_urls": [
+			"https://tv-trtmuzik.medya.trt.com.tr/master.m3u8",
+		],
+		"is_hls": True,
+	},
+	{
+		"id": "trt_2_kultur",
+		"name": "TRT 2 (Kültür & Sanat Sesi)",
+		"origin": "yerli",
+		"category": "TRT / Kültür & Sanat",
+		"url": "https://tv-trt2.medya.trt.com.tr/master_480.m3u8",
+		"backup_urls": [
+			"https://tv-trt2.medya.trt.com.tr/master.m3u8",
+		],
+		"is_hls": True,
+	},
+	{
 		"id": "diyanet_radyo",
 		"name": "Diyanet Radyo (Huzur & Söz)",
-		"category": "Kamu / Kültür",
+		"origin": "yerli",
+		"category": "Kamu / Kültür & Söz",
 		"url": "https://eustr73.mediatriple.net/videoonlylive/mtikoimxnztxlive/broadcast_5e3bf95a47e07.smil/playlist.m3u8",
+		"backup_urls": [],
+		"is_hls": True,
+	},
+	{
+		"id": "vav_radyo",
+		"name": "Vav Radyo",
+		"origin": "yerli",
+		"category": "Ulusal / Kültür & Huzur",
+		"url": "https://trkvz-radyolar.ercdn.net/radyovav/playlist.m3u8",
+		"backup_urls": [],
+		"is_hls": True,
+	},
+	{
+		"id": "akra_fm",
+		"name": "Akra Radyo",
+		"origin": "yerli",
+		"category": "Ulusal / Kültür & Söz",
+		"url": "https://cdn2.akradyo.net/akracanli2/_definst_/livestream_aac/playlist.m3u8",
 		"backup_urls": [],
 		"is_hls": True,
 	},
 	{
 		"id": "radyo_turkuvaz",
 		"name": "Radyo Turkuvaz",
+		"origin": "yerli",
 		"category": "Ulusal / Türkçe Müzik",
 		"url": "https://trkvz-radyolar.ercdn.net/radyoturkuvaz/playlist.m3u8",
 		"backup_urls": [],
 		"is_hls": True,
 	},
 	{
+		"id": "trkvz_romantik",
+		"name": "Turkuvaz Romantik",
+		"origin": "yerli",
+		"category": "Ulusal / Türkçe Slow",
+		"url": "https://trkvz-radyolar.ercdn.net/turkuvazromantik/playlist.m3u8",
+		"backup_urls": [],
+		"is_hls": True,
+	},
+	{
+		"id": "trkvz_musiki",
+		"name": "Turkuvaz Musiki",
+		"origin": "yerli",
+		"category": "Ulusal / Sanat Müziği",
+		"url": "https://trkvz-radyolar.ercdn.net/turkuvazmusiki/playlist.m3u8",
+		"backup_urls": [],
+		"is_hls": True,
+	},
+	{
+		"id": "trkvz_anadolu",
+		"name": "Turkuvaz Anadolu",
+		"origin": "yerli",
+		"category": "Ulusal / Halk Müziği",
+		"url": "https://trkvz-radyolar.ercdn.net/turkuvazanadolu/playlist.m3u8",
+		"backup_urls": [],
+		"is_hls": True,
+	},
+	{
+		"id": "trkvz_efsane",
+		"name": "Turkuvaz Efsane",
+		"origin": "yerli",
+		"category": "Ulusal / Türkçe Nostalji",
+		"url": "https://trkvz-radyolar.ercdn.net/turkuvazefsane/playlist.m3u8",
+		"backup_urls": [],
+		"is_hls": True,
+	},
+	{
+		"id": "ahaber_radyo",
+		"name": "A Haber Radyo",
+		"origin": "yerli",
+		"category": "Ulusal / Haber & Gündem",
+		"url": "https://trkvz-radyolar.ercdn.net/ahaberradyo/playlist.m3u8",
+		"backup_urls": [],
+		"is_hls": True,
+	},
+	{
+		"id": "apara_radyo",
+		"name": "A Para Radyo",
+		"origin": "yerli",
+		"category": "Ulusal / Ekonomi & Haber",
+		"url": "https://trkvz-radyolar.ercdn.net/apararadyo/playlist.m3u8",
+		"backup_urls": [],
+		"is_hls": True,
+	},
+	{
+		"id": "aspor_radyo",
+		"name": "A Spor Radyo",
+		"origin": "yerli",
+		"category": "Ulusal / Spor",
+		"url": "https://trkvz-radyolar.ercdn.net/asporradyo/playlist.m3u8",
+		"backup_urls": [],
+		"is_hls": True,
+	},
+	{
+		"id": "anews_radyo",
+		"name": "A News Radio (TR İngilizce)",
+		"origin": "yerli",
+		"category": "Yerli / İngilizce Haber",
+		"url": "https://trkvz-radyolar.ercdn.net/anewsradyo/playlist.m3u8",
+		"backup_urls": [],
+		"is_hls": True,
+	},
+	# ======================== YABANCI KANALLAR (20 Kanal) ========================
+	{
+		"id": "classic_fm_uk",
+		"name": "Classic FM UK (Klasik Müzik)",
+		"origin": "yabanci",
+		"category": "Yabancı / Klasik Müzik",
+		"url": "https://media-ssl.musicradio.com/ClassicFMMP3",
+		"backup_urls": [
+			"https://media-ssl.musicradio.com/ClassicFMCalmMP3",
+		],
+		"is_hls": False,
+	},
+	{
+		"id": "classic_fm_calm",
+		"name": "Classic FM Calm (Sakin Klasik)",
+		"origin": "yabanci",
+		"category": "Yabancı / Sakin Klasik",
+		"url": "https://media-ssl.musicradio.com/ClassicFMCalmMP3",
+		"backup_urls": [
+			"https://media-ssl.musicradio.com/ClassicFMMP3",
+		],
+		"is_hls": False,
+	},
+	{
+		"id": "smooth_chill_uk",
+		"name": "Smooth Chill UK",
+		"origin": "yabanci",
+		"category": "Yabancı / Chill & Lounge",
+		"url": "https://media-ssl.musicradio.com/SmoothChillMP3",
+		"backup_urls": [],
+		"is_hls": False,
+	},
+	{
+		"id": "cbc_music_ca",
+		"name": "CBC Music Canada",
+		"origin": "yabanci",
+		"category": "Yabancı / Kültür & Akustik",
+		"url": "https://cbcradiolive.akamaized.net/hls/live/2041057/ES_R2TOR/master.m3u8",
+		"backup_urls": [],
+		"is_hls": True,
+	},
+	{
+		"id": "npr_live",
+		"name": "NPR News & Culture (ABD)",
+		"origin": "yabanci",
+		"category": "Yabancı / İngilizce Haber",
+		"url": "https://npr-ice.streamguys1.com/live.mp3",
+		"backup_urls": [],
+		"is_hls": False,
+	},
+	{
+		"id": "lbc_uk",
+		"name": "LBC London (İngilizce Söz)",
+		"origin": "yabanci",
+		"category": "Yabancı / İngilizce Konuşma",
+		"url": "https://media-ssl.musicradio.com/LBCUKMP3",
+		"backup_urls": [],
+		"is_hls": False,
+	},
+	{
+		"id": "radio_paradise_main",
+		"name": "Radio Paradise (Eklektik Seçki)",
+		"origin": "yabanci",
+		"category": "Yabancı / Eklektik & Indie",
+		"url": "https://stream.radioparadise.com/aac-128",
+		"backup_urls": [
+			"https://stream.radioparadise.com/mellow-128",
+		],
+		"is_hls": False,
+	},
+	{
+		"id": "radio_paradise_mellow",
+		"name": "Radio Paradise Mellow (Akustik)",
+		"origin": "yabanci",
+		"category": "Yabancı / Akustik & Yumuşak",
+		"url": "https://stream.radioparadise.com/mellow-128",
+		"backup_urls": [
+			"https://stream.radioparadise.com/aac-128",
+		],
+		"is_hls": False,
+	},
+	{
+		"id": "radio_paradise_global",
+		"name": "Radio Paradise Global (Dünya)",
+		"origin": "yabanci",
+		"category": "Yabancı / Dünya Müziği",
+		"url": "https://stream.radioparadise.com/world-etc-128",
+		"backup_urls": [],
+		"is_hls": False,
+	},
+	{
 		"id": "lofi_code_radio",
 		"name": "Code Radio (Lo-Fi & Odaklanma)",
-		"category": "Lo-Fi / Odaklanma",
+		"origin": "yabanci",
+		"category": "Yabancı / Lo-Fi & Odaklanma",
 		"url": "https://coderadio-admin-v2.freecodecamp.org/listen/coderadio/radio.mp3",
 		"backup_urls": [
 			"https://coderadio-admin-v2.freecodecamp.org/listen/coderadio/low.mp3",
@@ -172,7 +394,8 @@ BUILTIN_MEB_SAFE_STATIONS: list[dict[str, Any]] = [
 	{
 		"id": "lofi_box_radio",
 		"name": "Box Radio (Lo-Fi Chill Beats)",
-		"category": "Lo-Fi / Chillhop",
+		"origin": "yabanci",
+		"category": "Yabancı / Lo-Fi & Chillhop",
 		"url": "https://play.streamafrica.net/lofiradio",
 		"backup_urls": [
 			"https://radio.plaza.one/mp3",
@@ -181,15 +404,92 @@ BUILTIN_MEB_SAFE_STATIONS: list[dict[str, Any]] = [
 		"is_hls": False,
 	},
 	{
+		"id": "hunter_lofi",
+		"name": "Hunter.FM Lo-Fi",
+		"origin": "yabanci",
+		"category": "Yabancı / Lo-Fi Çalışma",
+		"url": "https://live.hunter.fm/lofi_normal",
+		"backup_urls": [],
+		"is_hls": False,
+	},
+	{
+		"id": "reyfm_lofi",
+		"name": "REYFM Lo-Fi Beats",
+		"origin": "yabanci",
+		"category": "Yabancı / Lo-Fi Enstrümantal",
+		"url": "https://listen.reyfm.de/lofi_192kbps.mp3",
+		"backup_urls": [],
+		"is_hls": False,
+	},
+	{
+		"id": "fluxfm_chillhop",
+		"name": "FluxFM Chillhop (Berlin)",
+		"origin": "yabanci",
+		"category": "Yabancı / Chillhop & Jazzhop",
+		"url": "https://streams.fluxfm.de/Chillhop/mp3-128/streams.fluxfm.de/",
+		"backup_urls": [],
+		"is_hls": False,
+	},
+	{
+		"id": "ilovemusic_chill",
+		"name": "I Love Chillhop",
+		"origin": "yabanci",
+		"category": "Yabancı / Chill Beats",
+		"url": "https://streams.ilovemusic.de/iloveradio17.mp3",
+		"backup_urls": [],
+		"is_hls": False,
+	},
+	{
+		"id": "nightwave_plaza",
+		"name": "Nightwave Plaza",
+		"origin": "yabanci",
+		"category": "Yabancı / Synth & Chillwave",
+		"url": "https://radio.plaza.one/mp3",
+		"backup_urls": [
+			"https://radio.plaza.one/mp3_low",
+		],
+		"is_hls": False,
+	},
+	{
 		"id": "ambient_sleeping_pill",
 		"name": "Ambient Sleeping Pill (Saf Ambiyans)",
-		"category": "Ambiyans / Dinlenme",
+		"origin": "yabanci",
+		"category": "Yabancı / Saf Ambiyans",
 		"url": "https://radio.stereoscenic.com/asp-h",
 		"backup_urls": [
 			"https://radio.stereoscenic.com/asp-s",
 			"https://radio.stereoscenic.com/ama-h",
 			"https://radio.stereoscenic.com/ama-s",
 		],
+		"is_hls": False,
+	},
+	{
+		"id": "am_ambient",
+		"name": "A.M. Ambient (Modern Ambiyans)",
+		"origin": "yabanci",
+		"category": "Yabancı / Modern Ambiyans",
+		"url": "https://radio.stereoscenic.com/ama-h",
+		"backup_urls": [
+			"https://radio.stereoscenic.com/ama-s",
+		],
+		"is_hls": False,
+	},
+	{
+		"id": "listen_moe_jpop",
+		"name": "LISTEN.moe (Asya & J-Pop)",
+		"origin": "yabanci",
+		"category": "Yabancı / Asya & J-Pop",
+		"url": "https://listen.moe/fallback",
+		"backup_urls": [],
+		"is_hls": False,
+	},
+	{
+		"id": "listen_moe_kpop",
+		"name": "LISTEN.moe (K-Pop)",
+		"origin": "yabanci",
+		"category": "Yabancı / K-Pop",
+		"url": "https://listen.moe/kpop/fallback",
+		"backup_urls": [],
 		"is_hls": False,
 	},
 ]
@@ -312,6 +612,19 @@ def _strip_leading_id3(data: bytes) -> bytes:
 	return buf
 
 
+def parse_hidden_station_ids_json(raw_json: str) -> set[str]:
+	"""Kullanıcının listede gizlemeyi seçtiği radyo istasyon kimliklerini (ID) döndürür."""
+	if not raw_json or not str(raw_json).strip():
+		return set()
+	try:
+		items = json.loads(str(raw_json))
+	except Exception:
+		return set()
+	if not isinstance(items, list):
+		return set()
+	return {str(x).strip() for x in items if str(x or "").strip()}
+
+
 def parse_custom_stations_json(raw_json: str) -> list[dict[str, Any]]:
 	"""Kullanıcının eklediği özel HTTPS (443) radyo istasyonlarını doğrular ve döndürür."""
 	if not raw_json or not str(raw_json).strip():
@@ -331,9 +644,13 @@ def parse_custom_stations_json(raw_json: str) -> list[dict[str, Any]]:
 		if not name or not is_meb_safe_stream_url(url):
 			continue
 		sid = str(item.get("id") or f"custom_{idx}_{hashlib.sha1(url.encode('utf-8')).hexdigest()[:8]}")
+		raw_origin = str(item.get("origin") or "ozel").strip().lower()
+		if raw_origin not in {"yerli", "yabanci", "ozel"}:
+			raw_origin = "ozel"
 		valid.append({
 			"id": sid,
 			"name": name[:80],
+			"origin": raw_origin,
 			"category": str(item.get("category") or "Özel İstasyon")[:40],
 			"url": url,
 			"backup_urls": [
@@ -397,6 +714,7 @@ def fetch_online_meb_safe_stations(timeout: float = 2.5) -> list[dict[str, Any]]
 		results.append({
 			"id": sid,
 			"name": name[:75],
+			"origin": "yerli",
 			"category": "Çevrimiçi (HTTPS)",
 			"url": stream_url,
 			"backup_urls": [],
@@ -438,13 +756,16 @@ def get_meb_safe_radio_stations(
 	include_online: bool = False,
 	timeout: float = 2.5,
 	hls_proxy_base_url: str = "",
+	hidden_station_ids: set[str] | list[str] | None = None,
 ) -> list[dict[str, Any]]:
 	"""
 	Yerleşik MEB-güvenli istasyonları, kullanıcı özel HTTPS istasyonlarını ve
 	(istenirse) çevrimiçi HTTPS istasyonları yerel ses köprüsü zinciriyle birleştirir.
+	hidden_station_ids verilirse gizlenen istasyonları filtreler.
 	"""
 	merged: list[dict[str, Any]] = []
 	seen_urls: set[str] = set()
+	hidden_set = {str(x).strip() for x in (hidden_station_ids or []) if str(x or "").strip()}
 
 	custom_list = parse_custom_stations_json(custom_stations_json)
 	online_list = fetch_online_meb_safe_stations(timeout=timeout) if include_online else []
@@ -454,8 +775,13 @@ def get_meb_safe_radio_stations(
 			url = str(st.get("url") or "").strip()
 			if not is_meb_safe_stream_url(url) or url in seen_urls:
 				continue
+			sid = str(st.get("id") or "").strip()
+			if hidden_set and sid in hidden_set:
+				continue
 			seen_urls.add(url)
 			entry = dict(st)
+			if not entry.get("origin"):
+				entry["origin"] = "ozel" if entry.get("custom") else "yerli"
 			is_hls = bool(entry.get("is_hls") or ".m3u8" in url.lower())
 			backups = [u for u in (entry.get("backup_urls") or []) if is_meb_safe_stream_url(u)]
 			entry["backup_urls"] = backups
@@ -1574,13 +1900,31 @@ class LocalMediaStreamServer:
 					first_pl_base = base_u
 
 					# Master playlist ise alt medya listesini HTTP 200 göndermeden ÖNCE doğrula!
+					# Yalnızca ses ayıkladığımız için salt-ses veya en düşük bant genişlikli varyantı tercih et.
 					if "#EXT-X-STREAM-INF" in text_pl:
-						variants = [
-							urllib.parse.urljoin(base_u, ln.strip())
-							for ln in text_pl.splitlines()
-							if ln.strip() and not ln.strip().startswith("#")
-						]
-						variants = [v for v in variants if is_meb_safe_stream_url(v)]
+						scored_variants: list[tuple[int, int, str]] = []
+						pending_info = ""
+						for idx_ln, raw_ln in enumerate(text_pl.splitlines()):
+							s_ln = raw_ln.strip()
+							if not s_ln:
+								continue
+							if s_ln.startswith("#EXT-X-STREAM-INF:"):
+								pending_info = s_ln
+							elif not s_ln.startswith("#"):
+								v_u = urllib.parse.urljoin(base_u, s_ln)
+								if is_meb_safe_stream_url(v_u):
+									has_video = 1 if ("RESOLUTION=" in pending_info.upper() or "AVC1" in pending_info.upper()) else 0
+									bw_val = 999_999_999
+									for part in pending_info.split(","):
+										if "BANDWIDTH=" in part.upper() and "AVERAGE-" not in part.upper():
+											try:
+												bw_val = int(part.split("=", 1)[1].strip())
+											except Exception:
+												pass
+									scored_variants.append((has_video, bw_val if bw_val > 0 else (100_000 + idx_ln), v_u))
+								pending_info = ""
+						scored_variants.sort(key=lambda t: (t[0], t[1]))
+						variants = [t[2] for t in scored_variants]
 						sub_ok = False
 						for cand_v in variants:
 							try:
@@ -1760,7 +2104,8 @@ def build_sidebar_media_player_payload(
 	srv = get_local_media_server()
 	music_dir = resolve_music_folder(app_cfg.get("custom_music_folder", ""), default_base_dir)
 	tracks = srv.scan_folder(music_dir, force=force_rescan) if visible else []
-	stations = (
+	hidden_ids_set = parse_hidden_station_ids_json(app_cfg.get("hidden_radio_stations_json", "[]"))
+	all_stations_raw = (
 		get_meb_safe_radio_stations(
 			custom_stations_json=app_cfg.get("custom_radio_stations_json", "[]"),
 			include_online=include_online_stations,
@@ -1770,6 +2115,16 @@ def build_sidebar_media_player_payload(
 		if visible
 		else []
 	)
+	all_stations: list[dict[str, Any]] = []
+	visible_stations: list[dict[str, Any]] = []
+	for st in all_stations_raw:
+		st_item = dict(st)
+		is_st_vis = str(st_item.get("id") or "") not in hidden_ids_set
+		st_item["visible"] = is_st_vis
+		all_stations.append(st_item)
+		if is_st_vis:
+			visible_stations.append(st_item)
+
 	return {
 		"visible": visible,
 		"stream_base_url": srv.base_url,
@@ -1778,6 +2133,9 @@ def build_sidebar_media_player_payload(
 		"is_custom_folder": bool(str(app_cfg.get("custom_music_folder", "")).strip()),
 		"tracks": tracks,
 		"track_count": len(tracks),
-		"stations": stations,
-		"station_count": len(stations),
+		"stations": visible_stations,
+		"station_count": len(visible_stations),
+		"all_stations": all_stations,
+		"total_station_count": len(all_stations),
+		"hidden_station_ids": sorted(hidden_ids_set),
 	}

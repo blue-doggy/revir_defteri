@@ -143,7 +143,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.68.2"
+_DEFAULT_APP_VERSION = "1.69.0"
 
 CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
 
@@ -340,6 +340,7 @@ DEFAULT_APP_SETTINGS: dict[str, str] = {
 	"show_sidebar_media_player": "1",
 	"custom_music_folder": "",
 	"custom_radio_stations_json": "[]",
+	"hidden_radio_stations_json": "[]",
 	"meb_custom_cert_path": "",
 	"meb_ssl_relaxed": "0",
 }
@@ -36200,6 +36201,81 @@ def render_settings() -> None:
 							ui.rerun()
 
 				with ui.container(border=True):
+					ui.markdown("#### 📋 Radyo Listesinde Gözükecek Kanalları Ayarla (Yerli & Yabancı)")
+					ui.caption(
+						"Açılmayan veya geç bağlanan kanallar sistem tarafından **otomatik silinmez**. "
+						"Yan menüdeki radyo listesinde hangi yerli ve yabancı kanalların gözükeceğini buradan veya yan menü radyo modülündeki **⚙️** simgesinden dilediğiniz gibi seçebilirsiniz."
+					)
+					all_pool_stations = mplayer.get_meb_safe_radio_stations(
+						custom_stations_json=current_cfg.get("custom_radio_stations_json", "[]"),
+						include_online=False,
+					)
+					cur_hidden_ids = mplayer.parse_hidden_station_ids_json(current_cfg.get("hidden_radio_stations_json", "[]"))
+					yerli_pool = [s for s in all_pool_stations if s.get("origin") != "yabanci"]
+					yabanci_pool = [s for s in all_pool_stations if s.get("origin") == "yabanci"]
+					vis_yerli_cnt = sum(1 for s in yerli_pool if s["id"] not in cur_hidden_ids)
+					vis_yabanci_cnt = sum(1 for s in yabanci_pool if s["id"] not in cur_hidden_ids)
+					ui.caption(
+						f"📻 **Toplam Kanal Havuzu:** `{len(all_pool_stations)}` istasyon (`{len(yerli_pool)}` Yerli/Özel, `{len(yabanci_pool)}` Yabancı) · "
+						f"**Şu An Listede Görünür:** `{vis_yerli_cnt + vis_yabanci_cnt}` kanal (`{vis_yerli_cnt}` Yerli, `{vis_yabanci_cnt}` Yabancı)"
+					)
+
+					qb1, qb2, qb3 = ui.columns(3)
+					with qb1:
+						if ui.button("✅ Tüm Kanalları Göster", type="secondary", key="btn_mp_vis_all", use_container_width=True):
+							save_app_settings({"hidden_radio_stations_json": "[]"})
+							ui.session_state.pop("cfg_mp_vis_yerli_ms", None)
+							ui.session_state.pop("cfg_mp_vis_yabanci_ms", None)
+							ui.success("✅ Tüm yerli ve yabancı radyo kanalları görünür yapıldı.")
+							ui.rerun()
+					with qb2:
+						if ui.button("🇹🇷 Sadece Yerli Kanalları Göster", type="secondary", key="btn_mp_vis_only_tr", use_container_width=True):
+							only_tr_hidden = [s["id"] for s in yabanci_pool]
+							save_app_settings({"hidden_radio_stations_json": json.dumps(only_tr_hidden, ensure_ascii=False)})
+							ui.session_state.pop("cfg_mp_vis_yerli_ms", None)
+							ui.session_state.pop("cfg_mp_vis_yabanci_ms", None)
+							ui.success("🇹🇷 Radyo listesi yalnızca yerli kanalları gösterecek şekilde güncellendi.")
+							ui.rerun()
+					with qb3:
+						if ui.button("🌍 Sadece Yabancı Kanalları Göster", type="secondary", key="btn_mp_vis_only_int", use_container_width=True):
+							only_int_hidden = [s["id"] for s in yerli_pool]
+							save_app_settings({"hidden_radio_stations_json": json.dumps(only_int_hidden, ensure_ascii=False)})
+							ui.session_state.pop("cfg_mp_vis_yerli_ms", None)
+							ui.session_state.pop("cfg_mp_vis_yabanci_ms", None)
+							ui.success("🌍 Radyo listesi yalnızca yabancı kanalları gösterecek şekilde güncellendi.")
+							ui.rerun()
+
+					yerli_lbl_to_id = {f"🇹🇷 {s['name']} ({s.get('category', 'Yerli')})": s["id"] for s in yerli_pool}
+					yabanci_lbl_to_id = {f"🌍 {s['name']} ({s.get('category', 'Yabancı')})": s["id"] for s in yabanci_pool}
+					def_yerli_lbls = [lbl for lbl, sid in yerli_lbl_to_id.items() if sid not in cur_hidden_ids]
+					def_yabanci_lbls = [lbl for lbl, sid in yabanci_lbl_to_id.items() if sid not in cur_hidden_ids]
+
+					ms_c1, ms_c2 = ui.columns(2)
+					with ms_c1:
+						sel_yerli_lbls = ui.multiselect(
+							"🇹🇷 Listede Gözükecek Yerli & Özel Kanallar",
+							list(yerli_lbl_to_id.keys()),
+							default=def_yerli_lbls,
+							key="cfg_mp_vis_yerli_ms",
+						)
+					with ms_c2:
+						sel_yabanci_lbls = ui.multiselect(
+							"🌍 Listede Gözükecek Yabancı Kanallar",
+							list(yabanci_lbl_to_id.keys()),
+							default=def_yabanci_lbls,
+							key="cfg_mp_vis_yabanci_ms",
+						)
+
+					if ui.button("💾 Görünür Kanal Seçimini Kaydet", type="primary", key="btn_save_mp_vis_channels", use_container_width=True):
+						chosen_visible_ids = {yerli_lbl_to_id[l] for l in sel_yerli_lbls if l in yerli_lbl_to_id} | {
+							yabanci_lbl_to_id[l] for l in sel_yabanci_lbls if l in yabanci_lbl_to_id
+						}
+						computed_hidden = [s["id"] for s in all_pool_stations if s["id"] not in chosen_visible_ids]
+						save_app_settings({"hidden_radio_stations_json": json.dumps(computed_hidden, ensure_ascii=False)})
+						ui.success(f"✅ Kanal görünürlüğü kaydedildi ({len(chosen_visible_ids)} kanal listede aktif).")
+						ui.rerun()
+
+				with ui.container(border=True):
 					ui.markdown("#### 🛡️ MEB / Fatih Ağı Radyo Uyumluluk, Sertifika & Bağlantı Tanılama")
 					ui.caption(
 						"Okul ağında radyo akışları SSL sertifikası nedeniyle kesiliyorsa `MEB_SERTIFIKASI.cer` dosyasını yükleyebilir veya "
@@ -37615,27 +37691,39 @@ PAGE_RENDERERS: dict[str, Callable[[], None]] = {
 }
 
 
-def _build_media_player_ui_config(app_cfg: dict[str, str]) -> dict[str, Any]:
-	payload = mplayer.build_sidebar_media_player_payload(app_cfg, APP_DIR, include_online_stations=False)
+def _build_media_player_ui_config(app_cfg: dict[str, str], *, force_rescan: bool = False) -> dict[str, Any]:
+	payload = mplayer.build_sidebar_media_player_payload(
+		app_cfg,
+		APP_DIR,
+		include_online_stations=False,
+		force_rescan=force_rescan,
+	)
 	cached_online = ui.session_state.get("_cached_online_radio_stations")
 	if payload.get("visible") and isinstance(cached_online, list) and cached_online:
 		srv_base = str(payload.get("stream_base_url") or "")
-		seen_u = {str(s.get("url") or "") for s in payload.get("stations", [])}
-		merged_st = list(payload.get("stations") or [])
+		hidden_set = mplayer.parse_hidden_station_ids_json(app_cfg.get("hidden_radio_stations_json", "[]"))
+		all_st = list(payload.get("all_stations") or payload.get("stations") or [])
+		seen_u = {str(s.get("url") or "") for s in all_st}
 		for extra_st in cached_online:
 			u = str(extra_st.get("url") or "")
 			if u and u not in seen_u and mplayer.is_meb_safe_stream_url(u):
 				seen_u.add(u)
 				st_copy = dict(extra_st)
+				if not st_copy.get("origin"):
+					st_copy["origin"] = "yerli"
+				st_copy["visible"] = str(st_copy.get("id") or "") not in hidden_set
 				if srv_base:
 					is_h = bool(st_copy.get("is_hls") or ".m3u8" in u.lower())
 					p_u = mplayer._wrap_stream_via_local_proxy(u, srv_base, force_hls=is_h)
 					st_copy["proxy_chain"] = [p_u]
 					if is_h:
 						st_copy["hls_proxy_url"] = p_u
-				merged_st.append(st_copy)
-		payload["stations"] = merged_st
-		payload["station_count"] = len(merged_st)
+				all_st.append(st_copy)
+		vis_st = [s for s in all_st if s.get("visible", True)]
+		payload["all_stations"] = all_st
+		payload["total_station_count"] = len(all_st)
+		payload["stations"] = vis_st
+		payload["station_count"] = len(vis_st)
 	return payload
 
 
@@ -37648,7 +37736,7 @@ def _handle_media_player_action(payload: dict[str, Any]) -> dict[str, Any]:
 			resolved_s = str(Path(raw_p).expanduser().resolve())
 			save_app_settings({"custom_music_folder": resolved_s})
 			cfg_now = get_app_settings()
-			mp_cfg = mplayer.build_sidebar_media_player_payload(cfg_now, APP_DIR, force_rescan=True)
+			mp_cfg = _build_media_player_ui_config(cfg_now, force_rescan=True)
 			return {"ok": True, "selected": True, "media_player": mp_cfg}
 		return {"ok": False, "error": "Geçerli bir klasör seçilmedi."}
 
@@ -37658,9 +37746,46 @@ def _handle_media_player_action(payload: dict[str, Any]) -> dict[str, Any]:
 		if chosen and Path(chosen).is_dir():
 			save_app_settings({"custom_music_folder": chosen})
 			cfg_now = get_app_settings()
-			mp_cfg = mplayer.build_sidebar_media_player_payload(cfg_now, APP_DIR, force_rescan=True)
+			mp_cfg = _build_media_player_ui_config(cfg_now, force_rescan=True)
 			return {"ok": True, "selected": True, "media_player": mp_cfg}
 		return {"ok": True, "selected": False, "media_player": _build_media_player_ui_config(cfg_now)}
+
+	if act == "set_hidden_stations":
+		raw_hidden = (payload or {}).get("hidden_ids")
+		if not isinstance(raw_hidden, list):
+			return {"ok": False, "error": "Geçersiz kanal görünürlük listesi."}
+		clean_hidden: list[str] = []
+		seen_h: set[str] = set()
+		for item in raw_hidden[:500]:
+			sid = str(item or "").strip()
+			if sid and sid not in seen_h:
+				seen_h.add(sid)
+				clean_hidden.append(sid)
+		save_app_settings({"hidden_radio_stations_json": json.dumps(clean_hidden, ensure_ascii=False)})
+		cfg_now = get_app_settings()
+		mp_cfg = _build_media_player_ui_config(cfg_now)
+		return {"ok": True, "hidden_count": len(clean_hidden), "media_player": mp_cfg}
+
+	if act == "toggle_station_visibility":
+		sid = str((payload or {}).get("station_id") or "").strip()
+		if not sid:
+			return {"ok": False, "error": "İstasyon kimliği belirtilmedi."}
+		cur_hidden = mplayer.parse_hidden_station_ids_json(cfg_now.get("hidden_radio_stations_json", "[]"))
+		want_vis = (payload or {}).get("visible")
+		if isinstance(want_vis, bool):
+			if want_vis:
+				cur_hidden.discard(sid)
+			else:
+				cur_hidden.add(sid)
+		else:
+			if sid in cur_hidden:
+				cur_hidden.discard(sid)
+			else:
+				cur_hidden.add(sid)
+		save_app_settings({"hidden_radio_stations_json": json.dumps(sorted(cur_hidden), ensure_ascii=False)})
+		cfg_now = get_app_settings()
+		mp_cfg = _build_media_player_ui_config(cfg_now)
+		return {"ok": True, "media_player": mp_cfg}
 
 	if act == "refresh_online_stations":
 		online_found = mplayer.fetch_online_meb_safe_stations(timeout=2.5)
@@ -37669,7 +37794,7 @@ def _handle_media_player_action(payload: dict[str, Any]) -> dict[str, Any]:
 		return {"ok": True, "online_added": len(online_found), "media_player": mp_cfg}
 
 	if act == "refresh_tracks":
-		mp_cfg = mplayer.build_sidebar_media_player_payload(cfg_now, APP_DIR, force_rescan=True)
+		mp_cfg = _build_media_player_ui_config(cfg_now, force_rescan=True)
 		return {"ok": True, "media_player": mp_cfg}
 
 	return {"ok": True, "media_player": _build_media_player_ui_config(cfg_now)}
