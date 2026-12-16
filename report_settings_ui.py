@@ -25,7 +25,18 @@ def render_report_settings_panel(
 		"⚡ Hızlı Şablonlar"
 	], orientation="segmented")
 
-	def _after_save(msg: str) -> None:
+	def _clear_report_widget_keys() -> None:
+		for sfx in (
+			"chk_id", "chk_alert", "chk_hp", "chk_growth", "chk_vitals", "chk_labs",
+			"chk_meas", "chk_visits", "chk_cp", "chk_vac", "chk_dis", "chk_ai",
+			"chk_sig", "chk_foot", "chk_guard", "chk_bg", "chk_sym", "chk_act",
+			"chk_obs", "chk_ref", "chk_z", "chk_p", "sel_visits_limit",
+		):
+			ui.session_state.pop(f"{kp}_{sfx}", None)
+
+	def _after_save(msg: str, *, clear_widgets: bool = True) -> None:
+		if clear_widgets:
+			_clear_report_widget_keys()
 		ui.success(msg)
 		if in_dialog:
 			ui.rerun(scope="fragment")

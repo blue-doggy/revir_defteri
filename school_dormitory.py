@@ -1906,8 +1906,9 @@ def _render_tab_rooms_and_contacts(ctx_api: dict[str, Any], residents: list[dict
 				list(avail_stu_map.keys()),
 				key="dorm_pick_own_students",
 			)
+			_def_blk = str(app_cfg.get("dorm_default_block_name") or "A Blok").strip() or "A Blok"
 			oc1, oc2, oc3, oc4 = ui.columns(4)
-			ow_blk = oc1.text_input("Blok", value="A Blok", key="dorm_ow_blk")
+			ow_blk = oc1.text_input("Blok", value=_def_blk, key="dorm_ow_blk")
 			ow_flr = oc2.text_input("Kat", value="1. Kat", key="dorm_ow_flr")
 			ow_rm = oc3.text_input("Oda No", value="101", key="dorm_ow_rm")
 			ow_bed = oc4.text_input("Yatak/Ranza Öneki", value="Yatak", key="dorm_ow_bed")
@@ -1946,7 +1947,7 @@ def _render_tab_rooms_and_contacts(ctx_api: dict[str, Any], residents: list[dict
 				ex_gph = ex8.text_input("Veli Telefonu", placeholder="05XX...")
 				ex_hloc = ex9.text_input("Memleket (İl / İlçe)", placeholder="Örn: Konya / Ereğli")
 				rm1, rm2, rm3, rm4 = ui.columns(4)
-				ex_blk = rm1.text_input("Blok", value="A Blok")
+				ex_blk = rm1.text_input("Blok", value=_def_blk)
 				ex_flr = rm2.text_input("Kat", value="2. Kat")
 				ex_rm = rm3.text_input("Oda No", value="201")
 				ex_bed = rm4.text_input("Yatak / Ranza", value="Üst-1")
@@ -2209,9 +2210,11 @@ def _render_tab_observation_and_night_shift(ctx_api: dict[str, Any], residents: 
 		ui.session_state["dorm_ho_summary_draft"] = build_auto_night_handover_summary(connect_db_fn, date.today().isoformat())
 
 	with ui.form("dorm_form_handover", clear_on_submit=True):
+		_sh_opts = ["17:00 - 08:00 Gece Nöbeti", "Hafta Sonu 24 Saat Nöbeti", "08:00 - 17:00 Gündüz Devir"]
+		_def_sh = str(app_cfg.get("dorm_default_shift_label") or _sh_opts[0]).strip()
 		hc1, hc2, hc3, hc4 = ui.columns(4)
 		ho_dt = hc1.text_input("Nöbet Tarihi", value=date.today().isoformat())
-		ho_sh = hc2.selectbox("Vardiya", ["17:00 - 08:00 Gece Nöbeti", "Hafta Sonu 24 Saat Nöbeti", "08:00 - 17:00 Gündüz Devir"])
+		ho_sh = hc2.selectbox("Vardiya", _sh_opts, index=(_sh_opts.index(_def_sh) if _def_sh in _sh_opts else 0))
 		ho_fr = hc3.text_input("Nöbeti Devreden*", value=nurse_nm)
 		ho_to = hc4.text_input("Nöbeti Devralan (Sabah Görevlisi / İdare)*", placeholder="Örn: Belletmen Ahmet Yılmaz")
 		ho_sum = ui.text_area(
@@ -3033,13 +3036,15 @@ def render_school_dormitory_page(ctx_api: dict[str, Any]) -> None:
 		"müşahede yatağı, 7/24 ilaç & gece acil kartları, izolasyon/evci/istirahat, gıda güvenliği ve MEB denetim dosyası."
 	)
 
-	boarding_cnt = sum(1 for r in residents if r.get("boarding_status") != "Gündüzlü")
-	ext_cnt = sum(1 for r in residents if r.get("resident_source") == "Başka Okul Öğrencisi")
-	k1, k2, k3, k4 = ui.columns(4)
-	k1.metric("Yatılı Yurt Öğrencisi", f"{boarding_cnt}", f"Dış Okul: {ext_cnt}" if ext_cnt else None)
-	k2.metric("Revir Müşahede Yatan", f"{alerts['active_observation_count']}")
-	k3.metric("Aktif İzolasyon Odası", f"{alerts['active_isolation_count']}")
-	k4.metric("Bugün Dönüş Kontrolü", f"{len(alerts['due_rest_returns']) + len(alerts['due_isolation_ends'])}")
+	is_sec_vis_fn = ctx_api.get("is_section_visible") or (lambda _k, default=True: default)
+	if is_sec_vis_fn("dorm_metrics_banner", True):
+		boarding_cnt = sum(1 for r in residents if r.get("boarding_status") != "Gündüzlü")
+		ext_cnt = sum(1 for r in residents if r.get("resident_source") == "Başka Okul Öğrencisi")
+		k1, k2, k3, k4 = ui.columns(4)
+		k1.metric("Yatılı Yurt Öğrencisi", f"{boarding_cnt}", f"Dış Okul: {ext_cnt}" if ext_cnt else None)
+		k2.metric("Revir Müşahede Yatan", f"{alerts['active_observation_count']}")
+		k3.metric("Aktif İzolasyon Odası", f"{alerts['active_isolation_count']}")
+		k4.metric("Bugün Dönüş Kontrolü", f"{len(alerts['due_rest_returns']) + len(alerts['due_isolation_ends'])}")
 
 	if alerts["food_alarm"]["alarm"]:
 		ui.error(

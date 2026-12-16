@@ -367,10 +367,26 @@ def get_diabetes_profile(connect_db_fn, student_id: int) -> dict[str, Any]:
 		with connect_db_fn() as conn:
 			ensure_diabetes_tables(conn)
 			row = conn.execute("SELECT * FROM diabetes_profiles WHERE student_id=?", (int(student_id),)).fetchone()
-		if row:
-			d = dict(row)
-			base.update(d)
-			base["_exists"] = True
+			if row:
+				d = dict(row)
+				base.update(d)
+				base["_exists"] = True
+			else:
+				has_st = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_settings'").fetchone()
+				if has_st:
+					cfg_rows = {
+						str(r[0]): str(r[1])
+						for r in conn.execute(
+							"SELECT key, value FROM app_settings WHERE key IN ('diabetes_default_target_bg', 'diabetes_default_hypo_bg', 'diabetes_default_hyper_bg')"
+						).fetchall()
+						if r[1] is not None
+					}
+					if "diabetes_default_target_bg" in cfg_rows:
+						base["target_bg"] = max(70.0, float(cfg_rows["diabetes_default_target_bg"] or 120.0))
+					if "diabetes_default_hypo_bg" in cfg_rows:
+						base["hypo_threshold"] = max(50.0, float(cfg_rows["diabetes_default_hypo_bg"] or 70.0))
+					if "diabetes_default_hyper_bg" in cfg_rows:
+						base["hyper_ketone_threshold"] = max(180.0, float(cfg_rows["diabetes_default_hyper_bg"] or 250.0))
 	except Exception:
 		pass
 	return base

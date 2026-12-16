@@ -143,7 +143,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.69.0"
+_DEFAULT_APP_VERSION = "1.70.0"
 
 CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
 
@@ -343,6 +343,27 @@ DEFAULT_APP_SETTINGS: dict[str, str] = {
 	"hidden_radio_stations_json": "[]",
 	"meb_custom_cert_path": "",
 	"meb_ssl_relaxed": "0",
+	"kvkk_default_on": "0",
+	"auto_backup_enabled": "1",
+	"auto_backup_max_count": "15",
+	"auto_backup_before_restore": "1",
+	"outbreak_window_days": "5",
+	"outbreak_min_cases": "3",
+	"repeat_visit_window_days": "7",
+	"repeat_visit_min_count": "2",
+	"default_isolation_days": "5",
+	"inventory_expiry_warn_days": "30",
+	"med_overdue_grace_minutes": "15",
+	"med_low_stock_dose_multiplier": "3",
+	"fridge_min_temp_c": "2.0",
+	"fridge_max_temp_c": "8.0",
+	"diabetes_default_target_bg": "120",
+	"diabetes_default_hypo_bg": "70",
+	"diabetes_default_hyper_bg": "250",
+	"dorm_observation_bed_capacity": "4",
+	"dorm_default_block_name": "A Blok",
+	"dorm_default_shift_label": "17:00 - 08:00 Gece Nöbeti",
+	"depot_default_view_layout": "Orta Kartlar (4'lü Izgara)",
 }
 
 INCIDENT_LOCATIONS = [
@@ -1036,6 +1057,44 @@ def reset_care_plan_section_templates(section: str | None = None) -> None:
 
 
 
+GLOBAL_SHARED_SETTING_KEYS: frozenset[str] = frozenset({
+	"font_family",
+	"font_size",
+	"ui_density",
+	"theme_name",
+	"dark_mode_adaptation",
+	"box_layout_enabled",
+	"language",
+	"default_country",
+	"default_province",
+	"default_district",
+	"default_village",
+	"institution_top_header",
+	"school_name",
+	"nurse_name",
+	"principal_name",
+	"institution_phone",
+	"show_address_in_summary",
+	"default_table_height",
+	"gemini_enabled",
+	"gemini_floating_chat",
+	"gemini_model",
+	"gemini_api_key",
+	"gemini_strict_kvkk_pdf",
+	"kvkk_default_on",
+	"show_sidebar_media_player",
+	"custom_music_folder",
+	"custom_radio_stations_json",
+	"hidden_radio_stations_json",
+	"meb_custom_cert_path",
+	"meb_ssl_relaxed",
+	"auto_backup_enabled",
+	"auto_backup_max_count",
+	"auto_backup_before_restore",
+	"depot_default_view_layout",
+})
+
+
 def get_app_settings() -> dict[str, str]:
 	try:
 		if "_cached_app_settings" in ui.session_state:
@@ -1043,6 +1102,7 @@ def get_app_settings() -> dict[str, str]:
 	except Exception:
 		pass
 	settings = dict(DEFAULT_APP_SETTINGS)
+	cur_db = get_current_db_path()
 	try:
 		with connect_db() as connection:
 			rows = connection.execute("SELECT key, value FROM app_settings").fetchall()
@@ -1051,6 +1111,19 @@ def get_app_settings() -> dict[str, str]:
 					settings[r["key"]] = str(r["value"])
 	except Exception:
 		pass
+	# Eğitim yılı arşivine geçildiğinde global sistem tercihlerini ana DB'den üstüne uygula
+	if cur_db != DB_PATH and DB_PATH.exists():
+		try:
+			with connect_master_db() as mconn:
+				has_tbl = mconn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_settings'").fetchone()
+				if has_tbl:
+					mrows = mconn.execute("SELECT key, value FROM app_settings").fetchall()
+					for mr in mrows:
+						mk = str(mr["key"])
+						if mk in GLOBAL_SHARED_SETTING_KEYS and mr["value"] is not None:
+							settings[mk] = str(mr["value"])
+		except Exception:
+			pass
 	try:
 		ui.session_state["_cached_app_settings"] = settings
 	except Exception:
@@ -1059,12 +1132,27 @@ def get_app_settings() -> dict[str, str]:
 
 
 def save_app_settings(updates: dict[str, str]) -> None:
+	cur_db = get_current_db_path()
 	with connect_db() as connection:
+		connection.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT)")
 		for k, v in updates.items():
 			connection.execute(
 				"INSERT INTO app_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
 				(k, str(v) if v is not None else ""),
 			)
+	# Global anahtarları kök DB_PATH içine de aynala ki eğitim yılı değiştiğinde kaybolmasın
+	global_updates = {k: v for k, v in updates.items() if k in GLOBAL_SHARED_SETTING_KEYS}
+	if global_updates and cur_db != DB_PATH:
+		try:
+			with connect_master_db() as mconn:
+				mconn.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT)")
+				for gk, gv in global_updates.items():
+					mconn.execute(
+						"INSERT INTO app_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+						(gk, str(gv) if gv is not None else ""),
+					)
+		except Exception:
+			pass
 	try:
 		ui.session_state.pop("_cached_app_settings", None)
 		ui.session_state.pop("_cached_page_sections_visibility", None)
@@ -2808,7 +2896,10 @@ def ensure_db_initialized() -> bool:
 	if needs_init:
 		initialize_db()
 	try:
-		run_daily_auto_backup()
+		_bkp_cfg = get_app_settings()
+		if str(_bkp_cfg.get("auto_backup_enabled", "1")).strip() != "0":
+			_max_bkp = max(3, min(120, int(str(_bkp_cfg.get("auto_backup_max_count") or "15").strip() or 15)))
+			run_daily_auto_backup(max_backups=_max_bkp)
 	except Exception:
 		pass
 	return True
@@ -3654,16 +3745,39 @@ def list_auto_backups() -> list[dict[str, Any]]:
 	return out
 
 
-def restore_auto_backup_file(backup_path: Path) -> bool:
-	"""Seçilen yedek .db dosyasını doğrular ve sqlite3 online backup() ile aktif veritabanına geri yükler."""
-	bpath = Path(backup_path)
-	if not bpath.exists() or not bpath.is_file():
-		return False
-	raw_hdr = bpath.read_bytes()[:16]
-	if raw_hdr[:15] != b"SQLite format 3":
-		raise ValueError("Seçilen dosya geçerli bir SQLite veritabanı değil.")
+def export_consistent_sqlite_bytes(db_path: Path) -> bytes:
+	"""WAL modundaki canlı bir SQLite veritabanını sqlite3.backup() ile tutarlı tek-dosya bayt dizisine aktarır."""
+	src_p = Path(db_path)
+	if not src_p.exists() or not src_p.is_file():
+		return b""
+	import tempfile
+	with tempfile.TemporaryDirectory() as tmp_d:
+		snap_p = Path(tmp_d) / "snapshot.db"
+		src_conn = sqlite3.connect(str(src_p), timeout=30)
+		dst_conn = sqlite3.connect(str(snap_p), timeout=30)
+		try:
+			with dst_conn:
+				src_conn.backup(dst_conn)
+		finally:
+			try:
+				dst_conn.close()
+			except Exception:
+				pass
+			try:
+				src_conn.close()
+			except Exception:
+				pass
+		return snap_p.read_bytes() if snap_p.exists() else b""
 
-	chk_conn = sqlite3.connect(str(bpath))
+
+def validate_sqlite_file_integrity(candidate_path: Path) -> None:
+	"""Verilen dosyanın geçerli bir SQLite 3 imajı olduğunu ve PRAGMA integrity_check == ok döndüğünü doğrular."""
+	cpath = Path(candidate_path)
+	if not cpath.exists() or not cpath.is_file() or cpath.stat().st_size < 16:
+		raise ValueError("Seçilen dosya boş veya bulunamadı.")
+	if cpath.read_bytes()[:15] != b"SQLite format 3":
+		raise ValueError("Seçilen dosya geçerli bir SQLite veritabanı değil.")
+	chk_conn = sqlite3.connect(str(cpath), timeout=15)
 	try:
 		integrity = chk_conn.execute("PRAGMA integrity_check").fetchone()
 		if not integrity or str(integrity[0]).lower() != "ok":
@@ -3671,26 +3785,291 @@ def restore_auto_backup_file(backup_path: Path) -> bool:
 	finally:
 		chk_conn.close()
 
-	curr_db = get_current_db_path()
-	curr_db.parent.mkdir(parents=True, exist_ok=True)
-	src_conn = sqlite3.connect(str(bpath), timeout=30)
-	dst_conn = sqlite3.connect(str(curr_db), timeout=30)
-	try:
-		with dst_conn:
-			src_conn.backup(dst_conn)
-	finally:
-		try:
-			dst_conn.close()
-		except Exception:
-			pass
-		try:
-			src_conn.close()
-		except Exception:
-			pass
 
+def _purge_orphan_person_json_files(person_dir: Path, db_file: Path) -> None:
+	"""Geri yükleme sonrasında veritabanında artık bulunmayan öğrencilere ait eski kisi_*.json dosyalarını temizler."""
+	if not person_dir.exists() or not db_file.exists():
+		return
+	conn = sqlite3.connect(str(db_file), timeout=15)
+	try:
+		has_stu = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='students'").fetchone()
+		if not has_stu:
+			return
+		valid_ids = {int(r[0]) for r in conn.execute("SELECT id FROM students").fetchall()}
+	finally:
+		conn.close()
+	for jf in person_dir.glob("kisi_*.json"):
+		m = re.match(r"^kisi_0*(\d+)(?:_|$)", jf.stem)
+		if m and int(m.group(1)) not in valid_ids:
+			try:
+				jf.unlink(missing_ok=True)
+			except Exception:
+				pass
+
+
+def restore_sqlite_database_safely(
+	source: Path | bytes,
+	target_db_path: Path | None = None,
+	*,
+	create_safety_backup: bool = True,
+	reconcile_active_state: bool = True,
+) -> Path:
+	"""
+	Harici .db baytlarını veya dosya yolunu doğrular, istenirse geri yükleme öncesi güvenlik yedeği alır,
+	WAL bozulmasını önlemek için sqlite3.backup() + wal_checkpoint(TRUNCATE) ile hedefe yazar ve şemayı günceller.
+	"""
+	import tempfile
+	dest_db = Path(target_db_path) if target_db_path is not None else get_current_db_path()
+	dest_db.parent.mkdir(parents=True, exist_ok=True)
+
+	with tempfile.TemporaryDirectory() as tmp_d:
+		if isinstance(source, (bytes, bytearray, memoryview)):
+			src_file = Path(tmp_d) / "incoming_restore.db"
+			src_file.write_bytes(bytes(source))
+		else:
+			src_file = Path(source)
+
+		validate_sqlite_file_integrity(src_file)
+
+		if create_safety_backup and dest_db.exists() and dest_db.stat().st_size > 0:
+			try:
+				if dest_db.resolve() == get_current_db_path().resolve():
+					_max_b = max(3, min(120, int(str(get_app_settings().get("auto_backup_max_count") or "15") or 15)))
+					run_daily_auto_backup(max_backups=_max_b, force=True)
+			except Exception:
+				pass
+
+		src_conn = sqlite3.connect(str(src_file), timeout=30)
+		dst_conn = sqlite3.connect(str(dest_db), timeout=30)
+		try:
+			with dst_conn:
+				src_conn.backup(dst_conn)
+			try:
+				dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+			except Exception:
+				pass
+		finally:
+			try:
+				dst_conn.close()
+			except Exception:
+				pass
+			try:
+				src_conn.close()
+			except Exception:
+				pass
+
+	if reconcile_active_state:
+		_DB_PATH_CACHE.clear()
+		_ACTIVE_YEAR_CACHE.clear()
+		try:
+			ensure_db_initialized.clear()
+		except Exception:
+			pass
+		clear_all_data_caches()
+		initialize_db()
+		try:
+			cur_pdir = get_current_person_data_dir()
+			_purge_orphan_person_json_files(cur_pdir, get_current_db_path())
+			sync_all_person_data_files()
+		except Exception:
+			pass
+	return dest_db
+
+
+def restore_auto_backup_file(backup_path: Path) -> bool:
+	"""Seçilen otomatik yedek .db dosyasını doğrular ve aktif veritabanına güvenli şekilde geri yükler."""
+	bpath = Path(backup_path)
+	if not bpath.exists() or not bpath.is_file():
+		return False
+	pre_bkp = str(get_app_settings().get("auto_backup_before_restore", "1")).strip() != "0"
+	restore_sqlite_database_safely(bpath, get_current_db_path(), create_safety_backup=pre_bkp)
+	return True
+
+
+def build_full_system_backup_zip_bytes() -> tuple[bytes, str]:
+	"""
+	Aktif eğitim yılı, kök DB_PATH (academic_years & global ayarlar), tüm eğitim yılları (egitim_yillari/*),
+	kişi JSON dosyaları, evrak deposu, özel MEB sertifikası ve doğrulama manifestosunu WAL-güvenli ZIP olarak üretir.
+	"""
+	import zipfile
+	active_ay = get_active_academic_year()
+	curr_db = get_current_db_path()
+	curr_pdir = get_current_person_data_dir()
+	zbuf = io.BytesIO()
+	included_years: list[str] = []
+	active_db_sha = ""
+
+	with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as zf:
+		if curr_db.exists():
+			act_bytes = export_consistent_sqlite_bytes(curr_db)
+			if act_bytes:
+				active_db_sha = sha256(act_bytes).hexdigest()
+				zf.writestr("revir_defteri.db", act_bytes)
+		if DB_PATH.exists():
+			master_bytes = export_consistent_sqlite_bytes(DB_PATH)
+			if master_bytes:
+				zf.writestr("master_db/revir_defteri.db", master_bytes)
+		if curr_pdir.exists():
+			for pf in sorted(curr_pdir.glob("*.json")):
+				zf.write(pf, arcname=f"kisi_verileri/{pf.name}")
+		if EGITIM_YILLARI_DIR.exists():
+			for y_dir in sorted(EGITIM_YILLARI_DIR.iterdir()):
+				if not y_dir.is_dir():
+					continue
+				included_years.append(y_dir.name)
+				y_db = y_dir / "revir_defteri.db"
+				if y_db.exists():
+					y_bytes = export_consistent_sqlite_bytes(y_db)
+					if y_bytes:
+						zf.writestr(f"egitim_yillari/{y_dir.name}/revir_defteri.db", y_bytes)
+				y_kisi = y_dir / "kisi_verileri"
+				if y_kisi.exists():
+					for y_jf in sorted(y_kisi.glob("*.json")):
+						zf.write(y_jf, arcname=f"egitim_yillari/{y_dir.name}/kisi_verileri/{y_jf.name}")
+		if EVRAKLAR_DIR.exists():
+			for ef in sorted(EVRAKLAR_DIR.iterdir()):
+				if ef.is_file() and not ef.name.startswith("."):
+					zf.write(ef, arcname=f"revir_evraklari/{ef.name}")
+		cert_file = APP_DIR / "meb_sertifikasi.cer"
+		if cert_file.exists() and cert_file.is_file():
+			zf.write(cert_file, arcname="sertifikalar/meb_sertifikasi.cer")
+
+		manifest = {
+			"app_version": APP_VERSION,
+			"created_at": datetime.now().isoformat(timespec="seconds"),
+			"active_academic_year": active_ay.get("name", ""),
+			"active_folder_name": active_ay.get("folder_name", ""),
+			"included_year_folders": included_years,
+			"active_db_sha256": active_db_sha,
+		}
+		zf.writestr("backup_manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
+
+	fname = f"Revir_Defteri_Tam_Yedek_{active_ay['name'].replace('-', '_')}_{date.today().isoformat()}.zip"
+	return zbuf.getvalue(), fname
+
+
+def restore_full_system_backup_zip_bytes(raw_zip_bytes: bytes, *, create_safety_backup: bool = True) -> dict[str, int]:
+	"""
+	Tam sistem veya tek-yıl .ZIP yedeğini önce geçici alanda bütünlük kontrolünden geçirir,
+	ardından WAL-güvenli sqlite3.backup() ile veritabanlarını, kişi dosyalarını ve evrakları atomik olarak geri yükler.
+	"""
+	import tempfile
+	import zipfile
+
+	dbs_restored = 0
+	jsons_restored = 0
+	docs_restored = 0
+
+	with zipfile.ZipFile(io.BytesIO(raw_zip_bytes)) as r_zf:
+		names = r_zf.namelist()
+		db_entries = [
+			n for n in names
+			if n == "revir_defteri.db"
+			or n == "master_db/revir_defteri.db"
+			or (n.startswith("egitim_yillari/") and n.endswith("/revir_defteri.db") and len(Path(n).parts) == 3)
+		]
+		if not db_entries and not any(n.startswith(("kisi_verileri/", "revir_evraklari/")) for n in names):
+			raise ValueError("ZIP arşivinde geri yüklenecek geçerli Revir Defteri verisi bulunamadı.")
+
+		# 1. Aşama: Diske hiçbir şey yazmadan ÖNCE tüm SQLite dosyalarını doğrula!
+		with tempfile.TemporaryDirectory() as tmp_d:
+			for idx_e, d_ent in enumerate(db_entries):
+				t_file = Path(tmp_d) / f"chk_{idx_e}.db"
+				t_file.write_bytes(r_zf.read(d_ent))
+				validate_sqlite_file_integrity(t_file)
+
+		curr_db = get_current_db_path()
+		curr_pdir = get_current_person_data_dir()
+		if create_safety_backup and curr_db.exists() and curr_db.stat().st_size > 0:
+			try:
+				_max_b = max(3, min(120, int(str(get_app_settings().get("auto_backup_max_count") or "15") or 15)))
+				run_daily_auto_backup(max_backups=_max_b, force=True)
+			except Exception:
+				pass
+
+		# 2. Aşama: Master DB ve eğitim yılı veritabanlarını WAL-güvenli geri yükle
+		restored_paths: set[Path] = set()
+		if "master_db/revir_defteri.db" in names:
+			restore_sqlite_database_safely(
+				r_zf.read("master_db/revir_defteri.db"),
+				DB_PATH,
+				create_safety_backup=False,
+				reconcile_active_state=False,
+			)
+			restored_paths.add(DB_PATH.resolve())
+			dbs_restored += 1
+
+		for n in names:
+			if n.startswith("egitim_yillari/") and n.endswith("/revir_defteri.db"):
+				parts = Path(n).parts
+				if len(parts) == 3:
+					safe_year_slug = re.sub(r"[^a-zA-Z0-9_-]", "", parts[1])
+					if safe_year_slug:
+						y_target_db = EGITIM_YILLARI_DIR / safe_year_slug / "revir_defteri.db"
+						restore_sqlite_database_safely(
+							r_zf.read(n),
+							y_target_db,
+							create_safety_backup=False,
+							reconcile_active_state=False,
+						)
+						restored_paths.add(y_target_db.resolve())
+						dbs_restored += 1
+
+		if "revir_defteri.db" in names and curr_db.resolve() not in restored_paths:
+			restore_sqlite_database_safely(
+				r_zf.read("revir_defteri.db"),
+				curr_db,
+				create_safety_backup=False,
+				reconcile_active_state=False,
+			)
+			restored_paths.add(curr_db.resolve())
+			dbs_restored += 1
+
+		# 3. Aşama: Kişi JSON dosyaları, evraklar ve MEB sertifikasını güvenli yol kontrolüyle çıkar
+		curr_pdir.mkdir(parents=True, exist_ok=True)
+		EVRAKLAR_DIR.mkdir(parents=True, exist_ok=True)
+		for n in names:
+			if n.startswith("kisi_verileri/") and n.endswith(".json"):
+				base_nm = Path(n).name
+				if base_nm and not base_nm.startswith("."):
+					(curr_pdir / base_nm).write_bytes(r_zf.read(n))
+					jsons_restored += 1
+			elif n.startswith("egitim_yillari/") and "/kisi_verileri/" in n and n.endswith(".json"):
+				parts = Path(n).parts
+				if len(parts) == 4 and parts[2] == "kisi_verileri":
+					safe_year_slug = re.sub(r"[^a-zA-Z0-9_-]", "", parts[1])
+					base_nm = Path(parts[3]).name
+					if safe_year_slug and base_nm and not base_nm.startswith("."):
+						yk_dir = EGITIM_YILLARI_DIR / safe_year_slug / "kisi_verileri"
+						yk_dir.mkdir(parents=True, exist_ok=True)
+						(yk_dir / base_nm).write_bytes(r_zf.read(n))
+						jsons_restored += 1
+			elif n.startswith("revir_evraklari/"):
+				base_nm = Path(n).name
+				if base_nm and not base_nm.startswith("."):
+					(EVRAKLAR_DIR / base_nm).write_bytes(r_zf.read(n))
+					docs_restored += 1
+			elif n == "sertifikalar/meb_sertifikasi.cer":
+				(APP_DIR / "meb_sertifikasi.cer").write_bytes(r_zf.read(n))
+
+	_DB_PATH_CACHE.clear()
+	_ACTIVE_YEAR_CACHE.clear()
+	try:
+		ensure_db_initialized.clear()
+	except Exception:
+		pass
 	clear_all_data_caches()
 	initialize_db()
-	return True
+	try:
+		_purge_orphan_person_json_files(get_current_person_data_dir(), get_current_db_path())
+		sync_all_person_data_files()
+	except Exception:
+		pass
+	return {
+		"dbs_restored": dbs_restored,
+		"json_files_restored": jsons_restored,
+		"docs_restored": docs_restored,
+	}
 
 
 def get_person_data_file_path(person_id: int, full_name: str | None = None) -> Path:
@@ -5569,6 +5948,15 @@ PAGE_SECTIONS_REGISTRY: dict[str, dict[str, Any]] = {
 			"name": "Yemekler, Aylık Menü, Gider ve Kasa Yönetimi",
 			"desc": "Menü planlayıcı, AI malzeme/kalori/alerjen analizi, fatura giderleri ve aidat/kasa muhasebesi",
 			"icon": "🍽️",
+			"default": True,
+			"essential": True,
+		},
+	},
+	"🏨 Okul Yurdu": {
+		"dorm_metrics_banner": {
+			"name": "Yurt Özet Metrikleri ve Gıda Zehirlenmesi Alarmı",
+			"desc": "Üst kısımdaki yatılı öğrenci, müşahede, izolasyon ve dönüş kontrolü özet kartları",
+			"icon": "🏨",
 			"default": True,
 			"essential": True,
 		},
@@ -18699,6 +19087,18 @@ def _get_visit_day_clinical_summary(connection: sqlite3.Connection, student_id: 
 	return (" · ".join(vital_parts), " · ".join(meas_parts))
 
 
+def _format_report_locale_date(dt_val: date | None = None, lang_setting: str | None = None) -> str:
+	d = dt_val or date.today()
+	lang = str(lang_setting or get_app_settings().get("language") or "Türkçe (TR)")
+	if "English" in lang:
+		return d.strftime("%Y-%m-%d")
+	if "Deutsch" in lang:
+		return d.strftime("%d.%m.%Y")
+	if "Français" in lang:
+		return d.strftime("%d/%m/%Y")
+	return d.strftime("%d.%m.%Y")
+
+
 def _add_official_docx_antet(doc: docx.Document, title_text: str, meta_text: str) -> dict[str, str]:
 	_ensure_docx_loaded()
 	app_cfg = get_app_settings()
@@ -18706,7 +19106,7 @@ def _add_official_docx_antet(doc: docx.Document, title_text: str, meta_text: str
 	school_name = app_cfg.get("school_name") or "Okul / Kurum Reviri"
 	nurse_name = app_cfg.get("nurse_name") or "Okul Revir Sorumlusu"
 	principal_name = app_cfg.get("principal_name") or "Okul Müdürü"
-	school_phone = app_cfg.get("institution_phone") or ""
+	school_phone = (app_cfg.get("institution_phone") or "").strip()
 
 	p_top = doc.add_paragraph()
 	p_top.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -18720,12 +19120,22 @@ def _add_official_docx_antet(doc: docx.Document, title_text: str, meta_text: str
 	p_sch = doc.add_paragraph()
 	p_sch.alignment = WD_ALIGN_PARAGRAPH.CENTER
 	p_sch.paragraph_format.space_before = Pt(0)
-	p_sch.paragraph_format.space_after = Pt(2)
+	p_sch.paragraph_format.space_after = Pt(1 if school_phone else 2)
 	r_sch = p_sch.add_run(school_name.upper())
 	r_sch.font.name = "Calibri"
 	r_sch.font.size = Pt(13)
 	r_sch.bold = True
 	r_sch.font.color.rgb = RGBColor(15, 118, 110)
+
+	if school_phone:
+		p_tel = doc.add_paragraph()
+		p_tel.alignment = WD_ALIGN_PARAGRAPH.CENTER
+		p_tel.paragraph_format.space_before = Pt(0)
+		p_tel.paragraph_format.space_after = Pt(2)
+		r_tel = p_tel.add_run(f"Kurum / Revir İletişim: {school_phone}")
+		r_tel.font.name = "Calibri"
+		r_tel.font.size = Pt(8.8)
+		r_tel.font.color.rgb = RGBColor(100, 116, 139)
 
 	p_title = doc.add_paragraph()
 	p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -19729,10 +20139,13 @@ def render_outbreak_and_isolation_panel() -> None:
 		hdr_l, hdr_m, hdr_r = ui.columns([3.4, 1.0, 1.0], vertical_alignment="center")
 		with hdr_l:
 			ui.markdown("##### 🦠 Salgın Erken Uyarı Radarı & Bulaşıcı İzolasyon Takibi")
+		_ob_cfg = get_app_settings()
+		_def_ob_d = max(1, min(30, int(float(_ob_cfg.get("outbreak_window_days", "5") or 5))))
+		_def_ob_m = max(2, min(20, int(float(_ob_cfg.get("outbreak_min_cases", "3") or 3))))
 		with hdr_m:
-			radar_days = int(ui.number_input("Tarama Penceresi (Gün)", min_value=1, max_value=30, value=5, step=1, key="ov_outbreak_days"))
+			radar_days = int(ui.number_input("Tarama Penceresi (Gün)", min_value=1, max_value=30, value=_def_ob_d, step=1, key="ov_outbreak_days"))
 		with hdr_r:
-			radar_min = int(ui.number_input("Küme Eşiği (Vaka)", min_value=2, max_value=15, value=3, step=1, key="ov_outbreak_min"))
+			radar_min = int(ui.number_input("Küme Eşiği (Vaka)", min_value=2, max_value=20, value=_def_ob_m, step=1, key="ov_outbreak_min"))
 
 		outbreaks = detect_school_outbreaks(days_window=radar_days, min_cases=radar_min)
 		if outbreaks:
@@ -19806,7 +20219,8 @@ def render_outbreak_and_isolation_panel() -> None:
 					with ia_c4:
 						det_d = ui.date_input("Tespit Tarihi", value=date.today(), key="iso_add_det_date")
 					with ia_c5:
-						exp_d = ui.date_input("Beklenen Dönüş Tarihi", value=date.today() + timedelta(days=5), key="iso_add_exp_date")
+						_iso_def_d = max(1, min(30, int(float(get_app_settings().get("default_isolation_days", "5") or 5))))
+						exp_d = ui.date_input("Beklenen Dönüş Tarihi", value=date.today() + timedelta(days=_iso_def_d), key="iso_add_exp_date")
 					with ia_c6:
 						doc_req_chk = ui.checkbox("📄 Okula Dönüşte Doktor İyileşme Raporu Zorunlu", value=True, key="iso_add_doc_req")
 
@@ -20208,7 +20622,7 @@ def render_overview() -> None:
 				_ov_open_fups = None
 				dashboard_check_errors.append("bekleyen izlem ve sevkler")
 			try:
-				_ov_inv_al = get_infirmary_inventory_alerts(days_horizon=14)
+				_ov_inv_al = get_infirmary_inventory_alerts()
 				_ov_inv_warn = len(_ov_inv_al["expired"]) + len(_ov_inv_al["critical_stock"])
 				_ov_kits_warn = len([k for k in invsup.list_first_aid_kits(connect_db) if k.get("needs_attention")])
 				_ov_devs_warn = len([d for d in invsup.list_medical_devices(connect_db) if d.get("needs_attention")])
@@ -21385,11 +21799,13 @@ def render_civilians() -> None:
 		else:
 			if is_kvkk_privacy_active():
 				ui.info("🛡️ **KVKK Gizlilik Modu Aktif:** Ekrandaki isim, telefon ve klinik veriler maskelenmiştir.")
+			civ_tbl_h = int(get_app_settings().get("default_table_height", "420") or 420)
 			table_display_civilians = apply_kvkk_mask_to_roster_df(display_civilians)
 			civ_roster_seed = ui.session_state.get("civ_roster_table_seed", 0)
 			civ_table_event = ui.dataframe(
 				table_display_civilians,
 				use_container_width=True,
+				height=civ_tbl_h,
 				hide_index=True,
 				on_select="rerun",
 				selection_mode=["single-row", "single-cell"],
@@ -21896,19 +22312,21 @@ def _render_unified_visit_workspace(person: sqlite3.Row) -> None:
 	if is_section_visible("visit_active_card"):
 		render_shared_person_summary(person, section_key=("visit_civ" if is_adult else "visit_stu"))
 
-	# Tekrarlayan Başvuru Klinik İkazı (Son 7 günde >= 2 başvuru varsa otomatik uyarı)
+	# Tekrarlayan Başvuru Klinik İkazı (Ayarlanabilir gün ve başvuru sayısı eşiği)
 	try:
-		_seven_days_ago = (date.today() - timedelta(days=7)).isoformat()
+		_rep_w_days = max(1, int(float(app_cfg.get("repeat_visit_window_days", "7") or 7)))
+		_rep_min_c = max(2, int(float(app_cfg.get("repeat_visit_min_count", "2") or 2)))
+		_rep_cutoff = (date.today() - timedelta(days=_rep_w_days)).isoformat()
 		with connect_db() as _rvconn:
 			_rec_v = _rvconn.execute(
 				"SELECT visit_date, visit_time, complaint, symptoms FROM visits WHERE student_id=? AND visit_date >= ? ORDER BY visit_date DESC, visit_time DESC",
-				(pid, _seven_days_ago),
+				(pid, _rep_cutoff),
 			).fetchall()
-		if len(_rec_v) >= 2:
+		if len(_rec_v) >= _rep_min_c:
 			_last_v = _rec_v[0]
 			_last_cmp = mask_kvkk_value(str(_last_v["symptoms"] or _last_v["complaint"] or ""), "medical")
 			ui.warning(
-				f"🔁 **Tekrarlayan Başvuru İkazı:** Bu kişinin son 7 gün içinde **{len(_rec_v)}** revir başvurusu bulunuyor "
+				f"🔁 **Tekrarlayan Başvuru İkazı:** Bu kişinin son {_rep_w_days} gün içinde **{len(_rec_v)}** revir başvurusu bulunuyor "
 				f"(Son geliş: {_format_iso_tr(_last_v['visit_date'])} {_last_v['visit_time'] or ''} — {_last_cmp}). Kronik/organik neden veya okul stresi açısından değerlendirin."
 			)
 	except Exception:
@@ -23324,7 +23742,12 @@ def save_infirmary_inventory_edits(edited_df: pd.DataFrame) -> int:
 	return saved
 
 
-def get_infirmary_inventory_alerts(days_horizon: int = 30, ref_date: date | None = None) -> dict[str, list[dict]]:
+def get_infirmary_inventory_alerts(days_horizon: int | None = None, ref_date: date | None = None) -> dict[str, list[dict]]:
+	if days_horizon is None:
+		try:
+			days_horizon = int(float(get_app_settings().get("inventory_expiry_warn_days", "30") or 30))
+		except Exception:
+			days_horizon = 30
 	base_d = ref_date or date.today()
 	today_iso = base_d.isoformat()
 	soon_iso = (base_d + timedelta(days=max(1, int(days_horizon)))).isoformat()
@@ -23353,7 +23776,11 @@ def get_infirmary_inventory_alerts(days_horizon: int = 30, ref_date: date | None
 def _inventory_row_status_label(item: dict, ref_date: date | None = None) -> tuple[str, bool]:
 	base_d = ref_date or date.today()
 	today_iso = base_d.isoformat()
-	soon_iso = (base_d + timedelta(days=30)).isoformat()
+	try:
+		_hor_d = max(1, int(float(get_app_settings().get("inventory_expiry_warn_days", "30") or 30)))
+	except Exception:
+		_hor_d = 30
+	soon_iso = (base_d + timedelta(days=_hor_d)).isoformat()
 	flags = []
 	is_alert = False
 	q_st = clean_text(item.get("quarantine_status")) or "Aktif"
@@ -23376,7 +23803,7 @@ def _inventory_row_status_label(item: dict, ref_date: date | None = None) -> tup
 			flags.append("SKT GEÇMİŞ")
 			is_alert = True
 		elif exp_day <= soon_iso:
-			flags.append("SKT Yaklaşıyor (≤30 gün)")
+			flags.append(f"SKT Yaklaşıyor (≤{_hor_d} gün)")
 			is_alert = True
 	return (", ".join(flags) if flags else "Normal"), is_alert
 
@@ -23517,7 +23944,15 @@ def build_infirmary_inventory_docx() -> bytes:
 
 
 def is_fridge_temp_alert(temp_c: float | None) -> bool:
-	return temp_c is not None and (float(temp_c) < 2.0 or float(temp_c) > 8.0)
+	if temp_c is None:
+		return False
+	try:
+		_fcfg = get_app_settings()
+		_fmin = float(_fcfg.get("fridge_min_temp_c", "2.0") or 2.0)
+		_fmax = float(_fcfg.get("fridge_max_temp_c", "8.0") or 8.0)
+	except Exception:
+		_fmin, _fmax = 2.0, 8.0
+	return float(temp_c) < _fmin or float(temp_c) > _fmax
 
 
 def add_fridge_temp_log(
@@ -23960,31 +24395,35 @@ def render_medication_tracker() -> None:
 
 	# TAB 1: GÜNLÜK SAATLİK ÇİZELGE
 	with tab_timetable:
-		if not is_section_visible("med_schedule"):
+		_show_med_sched = is_section_visible("med_schedule")
+		view_mode = "Zaman Çizelgesi"
+		if not _show_med_sched:
 			ui.info("🕒 Saatlik İlaç Dağıtım ve Uygulama Çizelgesi bölümü Sayfa Ayarları'ndan gizlendi.")
 		else:
 			tb_top_c1, tb_top_c2, tb_top_c3 = ui.columns([3, 1.5, 1.5])
-		with tb_top_c1:
-			ui.markdown(f"#### 🕒 {day_label} — Saatlik İlaç Uygulama Çizelgesi")
-		with tb_top_c2:
-			view_mode = ui.radio(
-				"Görünüm:",
-				["Zaman Çizelgesi", "Tablo Görünümü"],
-				horizontal=True,
-				label_visibility="collapsed",
-				key="med_tb_view_mode"
-			)
-		with tb_top_c3:
-			ui.download_button(
-				"📄 Çizelgeyi Word İndir",
-				data=lambda _sd=selected_date, _doses=list(scheduled_doses): create_daily_medication_docx(_sd, _doses),
-				file_name=f"Ilac_Takip_Cizelgesi_{selected_date.isoformat()}.docx",
-				mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-				use_container_width=True,
-				key="btn_down_med_docx",
-			)
+			with tb_top_c1:
+				ui.markdown(f"#### 🕒 {day_label} — Saatlik İlaç Uygulama Çizelgesi")
+			with tb_top_c2:
+				view_mode = ui.radio(
+					"Görünüm:",
+					["Zaman Çizelgesi", "Tablo Görünümü"],
+					horizontal=True,
+					label_visibility="collapsed",
+					key="med_tb_view_mode"
+				)
+			with tb_top_c3:
+				ui.download_button(
+					"📄 Çizelgeyi Word İndir",
+					data=lambda _sd=selected_date, _doses=list(scheduled_doses): create_daily_medication_docx(_sd, _doses),
+					file_name=f"Ilac_Takip_Cizelgesi_{selected_date.isoformat()}.docx",
+					mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+					use_container_width=True,
+					key="btn_down_med_docx",
+				)
 
-		if not scheduled_doses:
+		if not _show_med_sched:
+			pass
+		elif not scheduled_doses:
 			ui.info(f"📅 **{day_label}** tarihinde verilecek planlanmış öğrenci ilacı bulunmamaktadır. Yukarıdaki '➕ Yeni İlaç ve Tedavi Planı Ekle' butonundan öğrenciye ilaç tanımlayabilirsiniz.")
 		else:
 			# Group doses by hour
@@ -24007,8 +24446,9 @@ def render_medication_tracker() -> None:
 					if selected_date == date.today() and ":" in h_time:
 						try:
 							_hh, _mm = [int(x) for x in h_time.split(":")[:2]]
+							_grace_m = max(5, int(float(get_app_settings().get("med_overdue_grace_minutes", "15") or 15)))
 							_slot_m = _hh * 60 + _mm
-							if _slot_m < now_mins - 15 and h_pending_list:
+							if _slot_m < now_mins - _grace_m and h_pending_list:
 								is_overdue = True
 							elif abs(_slot_m - now_mins) <= 45 and h_pending_list:
 								is_near_now = True
@@ -24090,7 +24530,8 @@ def render_medication_tracker() -> None:
 								tot_v = dose.get("total_volume")
 								st_unit = dose.get("stock_unit") or dose.get("dose_unit") or "adet"
 								if rem_v is not None:
-									is_low = rem_v <= (3 * dose["dose_amount"])
+									_low_mult = max(1, int(float(get_app_settings().get("med_low_stock_dose_multiplier", "3") or 3)))
+									is_low = rem_v <= (_low_mult * dose["dose_amount"])
 									stock_color = "#ef4444" if is_low else "#10b981"
 									tot_str = f" / {tot_v}" if tot_v is not None else ""
 									ui.markdown(f"📦 Stok: <b style='color:{stock_color}'>{rem_v}{tot_str} {st_unit}</b>", unsafe_allow_html=True)
@@ -24202,7 +24643,10 @@ def render_medication_tracker() -> None:
 
 	# TAB 2: İLAÇ DOLABI & AKTİF TEDAVİ PLANLARI
 	with tab_cabinet:
-		if not is_section_visible("med_inventory"):
+		_show_med_inv = is_section_visible("med_inventory")
+		today = date.today()
+		med_list = []
+		if not _show_med_inv:
 			ui.info("📦 İlaç Dolabı & Aktif Tedavi Planları bölümü Sayfa Ayarlarından gizlendi.")
 		else:
 			cab_hdr_l, cab_hdr_r = ui.columns([3.2, 1.5], vertical_alignment="center")
@@ -24219,55 +24663,54 @@ def render_medication_tracker() -> None:
 					use_container_width=True,
 				)
 
-		c_f1, c_f2, c_f3 = ui.columns([2, 1.5, 1.5])
-		with c_f1:
-			cab_search = ui.text_input("🔍 İlaç veya Öğrenci Ara", placeholder="Örn: Augmentin, Ali, 2-A...", key="med_cab_search")
-		with c_f2:
-			cab_status_filter = ui.selectbox("Durum", ["Aktif", "Tamamlandı", "İptal Edildi", "Tümü"], index=0, key="med_cab_stat_fil")
-		with c_f3:
-			cab_storage_filter = ui.selectbox("Saklama Yeri", ["Tümü", "Buzdolabı (+2 / +8 °C)", "Oda Sıcaklığı (15-25 °C)", "Kilitli Revir Dolabı"], index=0, key="med_cab_store_fil")
+			c_f1, c_f2, c_f3 = ui.columns([2, 1.5, 1.5])
+			with c_f1:
+				cab_search = ui.text_input("🔍 İlaç veya Öğrenci Ara", placeholder="Örn: Augmentin, Ali, 2-A...", key="med_cab_search")
+			with c_f2:
+				cab_status_filter = ui.selectbox("Durum", ["Aktif", "Tamamlandı", "İptal Edildi", "Tümü"], index=0, key="med_cab_stat_fil")
+			with c_f3:
+				cab_storage_filter = ui.selectbox("Saklama Yeri", ["Tümü", "Buzdolabı (+2 / +8 °C)", "Oda Sıcaklığı (15-25 °C)", "Kilitli Revir Dolabı"], index=0, key="med_cab_store_fil")
 
-		status_param = None if cab_status_filter == "Tümü" else cab_status_filter
-		med_list = get_all_student_medications(status=status_param)
+			status_param = None if cab_status_filter == "Tümü" else cab_status_filter
+			med_list = get_all_student_medications(status=status_param)
 
-		today = date.today()
+			expired_items = []
+			exp_warn_items = []
+			for m in med_list:
+				if m.get("status") == "Aktif" and m.get("expiry_date"):
+					try:
+						ed = date.fromisoformat(str(m["expiry_date"])[:10])
+						days = (ed - today).days
+						if days < 0:
+							expired_items.append((m, ed.strftime("%d.%m.%Y")))
+						elif days <= 7:
+							exp_warn_items.append((m, days, ed.strftime("%d.%m.%Y")))
+					except Exception:
+						pass
 
-		# Top Level Expiry Warning Banners
-		expired_items = []
-		exp_warn_items = []
-		for m in med_list:
-			if m.get("status") == "Aktif" and m.get("expiry_date"):
-				try:
-					ed = date.fromisoformat(str(m["expiry_date"])[:10])
-					days = (ed - today).days
-					if days < 0:
-						expired_items.append((m, ed.strftime("%d.%m.%Y")))
-					elif days <= 7:
-						exp_warn_items.append((m, days, ed.strftime("%d.%m.%Y")))
-				except Exception:
-					pass
+			if expired_items:
+				exp_names = ", ".join([f"**{mask_kvkk_value(x[0]['full_name'], 'name')}** ({x[0]['medication_name']} - SKT: {x[1]})" for x in expired_items])
+				ui.error(f"🚨 **DİKKAT: Son Kullanma Tarihi Geçmiş İlaç Var!** ({len(expired_items)} adet)\n\n{exp_names}\n\n*Bu ilaçlar kesinlikle uygulanmamalı, derhal velisine teslim edilmeli veya uygun şekilde imha edilmelidir.*")
 
-		if expired_items:
-			exp_names = ", ".join([f"**{mask_kvkk_value(x[0]['full_name'], 'name')}** ({x[0]['medication_name']} - SKT: {x[1]})" for x in expired_items])
-			ui.error(f"🚨 **DİKKAT: Son Kullanma Tarihi Geçmiş İlaç Var!** ({len(expired_items)} adet)\n\n{exp_names}\n\n*Bu ilaçlar kesinlikle uygulanmamalı, derhal velisine teslim edilmeli veya uygun şekilde imha edilmelidir.*")
+			if exp_warn_items:
+				warn_lines = [f"• **{mask_kvkk_value(x[0]['full_name'], 'name')}** ({x[0]['class_name'] or 'Sınıf Yok'}) — *{x[0]['medication_name']}*: Son **{x[1]} gün** kaldı (SKT: {x[2]})" for x in exp_warn_items]
+				ui.warning(f"⚠️ **SKT Yaklaşan İlaç Uyarısı (Son 1 Hafta / ≤ 7 Gün - {len(exp_warn_items)} adet):**\n\n" + "\n\n".join(warn_lines) + "\n\n*Lütfen yeni ilaç temini için öğrenci velileri ile iletişime geçiniz.*")
 
-		if exp_warn_items:
-			warn_lines = [f"• **{mask_kvkk_value(x[0]['full_name'], 'name')}** ({x[0]['class_name'] or 'Sınıf Yok'}) — *{x[0]['medication_name']}*: Son **{x[1]} gün** kaldı (SKT: {x[2]})" for x in exp_warn_items]
-			ui.warning(f"⚠️ **SKT Yaklaşan İlaç Uyarısı (Son 1 Hafta / ≤ 7 Gün - {len(exp_warn_items)} adet):**\n\n" + "\n\n".join(warn_lines) + "\n\n*Lütfen yeni ilaç temini için öğrenci velileri ile iletişime geçiniz.*")
+			if cab_search.strip():
+				q_clean = cab_search.strip().lower()
+				med_list = [
+					m for m in med_list
+					if q_clean in str(m.get("full_name", "")).lower()
+					or q_clean in str(m.get("medication_name", "")).lower()
+					or q_clean in str(m.get("class_name", "")).lower()
+				]
 
-		if cab_search.strip():
-			q_clean = cab_search.strip().lower()
-			med_list = [
-				m for m in med_list
-				if q_clean in str(m.get("full_name", "")).lower()
-				or q_clean in str(m.get("medication_name", "")).lower()
-				or q_clean in str(m.get("class_name", "")).lower()
-			]
+			if cab_storage_filter != "Tümü":
+				med_list = [m for m in med_list if cab_storage_filter in str(m.get("storage_condition", ""))]
 
-		if cab_storage_filter != "Tümü":
-			med_list = [m for m in med_list if cab_storage_filter in str(m.get("storage_condition", ""))]
-
-		if not med_list:
+		if not _show_med_inv:
+			pass
+		elif not med_list:
 			ui.info("Kriterlere uygun kayıtlı ilaç bulunamadı.")
 		else:
 			for m_item in med_list:
@@ -25157,109 +25600,111 @@ def render_measurements() -> None:
 			ui.info("📅 Kronolojik Ölçüm Geçmişi bölümü Sayfa Ayarları'ndan gizlendi.")
 		else:
 			ui.markdown("##### 📅 Kronolojik Ölçüm Geçmişi ve Gelişim Hızı Çizelgesi")
-		display_df = enriched_records[[
-			"id", "Tarih", "Yas_ay", "Boy_cm", "Boy_Z", "Boy_Persantil", "Boy_Dilimi", "Boy_Farki",
-			"Kilo_kg", "Kilo_Z", "Kilo_Persantil", "Kilo_Dilimi", "Kilo_Farki",
-			"Ideal_Kilo_Araligi", "Ideal_En_Az_kg", "Ideal_En_Cok_kg", "Ideal_Kilo_kg", "Ideal_Kilo_Farki",
-			"Bas_Cevresi_cm", "Bas_Cevresi_Z", "Bas_Cevresi_Persantil",
-			"BMI", "BMI_Z", "BMI_Persantil", "Gelisim_Degerlendirmesi"
-		]].rename(columns={
-			"Yas_ay": "Yaş (Ay)",
-			"Boy_cm": "Boy (cm)",
-			"Boy_Z": "Boy Z-Skor",
-			"Boy_Persantil": "Boy %",
-			"Boy_Dilimi": "Boy Dilimi",
-			"Boy_Farki": "Boy Değişimi",
-			"Kilo_kg": "Kilo (kg)",
-			"Kilo_Z": "Kilo Z-Skor",
-			"Kilo_Persantil": "Kilo %",
-			"Kilo_Dilimi": "Kilo Dilimi",
-			"Kilo_Farki": "Kilo Değişimi",
-			"Ideal_Kilo_Araligi": "İdeal Kilo Aralığı",
-			"Ideal_En_Az_kg": "İdeal En Az (kg)",
-			"Ideal_En_Cok_kg": "İdeal En Çok (kg)",
-			"Ideal_Kilo_kg": "İdeal Kilo (kg)", "Ideal_Kilo_Araligi": "İdeal Kilo Aralığı",
-			"Ideal_Kilo_Farki": "İdeal Kilo Farkı",
-			"Bas_Cevresi_cm": "Baş Çevresi (cm)",
-			"Bas_Cevresi_Z": "Baş Çevresi Z-Skor",
-			"Bas_Cevresi_Persantil": "Baş Çevresi %",
-			"BMI": "VKİ (BMI)",
-			"BMI_Z": "VKİ Z-Skor",
-			"BMI_Persantil": "VKİ %",
-			"Gelisim_Degerlendirmesi": "Gelişim Değerlendirmesi"
-		})
-		hist_col_cfg = get_measurement_history_column_config()
-		hist_col_cfg["id"] = None
-		edited_hist_df = ui.data_editor(
-			display_df,
-			use_container_width=True,
-			hide_index=True,
-			num_rows="dynamic",
-			column_config=hist_col_cfg,
-			disabled=[
-				"Yaş (Ay)", "Boy Z-Skor", "Boy %", "Boy Dilimi", "Boy Değişimi",
-				"Kilo Z-Skor", "Kilo %", "Kilo Dilimi", "Kilo Değişimi",
-				"İdeal Kilo Aralığı", "İdeal En Az (kg)", "İdeal En Çok (kg)", "İdeal Kilo (kg)", "İdeal Kilo Farkı",
-				"Baş Çevresi Z-Skor", "Baş Çevresi %",
-				"VKİ (BMI)", "VKİ Z-Skor", "VKİ %", "Gelişim Değerlendirmesi"
-			],
-			key=f"history_editor_{student['id']}",
-		)
-		ui.caption("💡 Bu tabloda da **Tarih**, **Boy (cm)**, **Kilo (kg)** ve **Baş Çevresi (cm)** hücrelerini doğrudan düzenleyebilir veya satır seçip silebilirsiniz. Tüm Z-skoru ve persantil sütunları sayısal olarak birbirine bağlıdır.")
+			display_df = enriched_records[[
+				"id", "Tarih", "Yas_ay", "Boy_cm", "Boy_Z", "Boy_Persantil", "Boy_Dilimi", "Boy_Farki",
+				"Kilo_kg", "Kilo_Z", "Kilo_Persantil", "Kilo_Dilimi", "Kilo_Farki",
+				"Ideal_Kilo_Araligi", "Ideal_En_Az_kg", "Ideal_En_Cok_kg", "Ideal_Kilo_kg", "Ideal_Kilo_Farki",
+				"Bas_Cevresi_cm", "Bas_Cevresi_Z", "Bas_Cevresi_Persantil",
+				"BMI", "BMI_Z", "BMI_Persantil", "Gelisim_Degerlendirmesi"
+			]].rename(columns={
+				"Yas_ay": "Yaş (Ay)",
+				"Boy_cm": "Boy (cm)",
+				"Boy_Z": "Boy Z-Skor",
+				"Boy_Persantil": "Boy %",
+				"Boy_Dilimi": "Boy Dilimi",
+				"Boy_Farki": "Boy Değişimi",
+				"Kilo_kg": "Kilo (kg)",
+				"Kilo_Z": "Kilo Z-Skor",
+				"Kilo_Persantil": "Kilo %",
+				"Kilo_Dilimi": "Kilo Dilimi",
+				"Kilo_Farki": "Kilo Değişimi",
+				"Ideal_Kilo_Araligi": "İdeal Kilo Aralığı",
+				"Ideal_En_Az_kg": "İdeal En Az (kg)",
+				"Ideal_En_Cok_kg": "İdeal En Çok (kg)",
+				"Ideal_Kilo_kg": "İdeal Kilo (kg)",
+				"Ideal_Kilo_Farki": "İdeal Kilo Farkı",
+				"Bas_Cevresi_cm": "Baş Çevresi (cm)",
+				"Bas_Cevresi_Z": "Baş Çevresi Z-Skor",
+				"Bas_Cevresi_Persantil": "Baş Çevresi %",
+				"BMI": "VKİ (BMI)",
+				"BMI_Z": "VKİ Z-Skor",
+				"BMI_Persantil": "VKİ %",
+				"Gelisim_Degerlendirmesi": "Gelişim Değerlendirmesi"
+			})
+			hist_col_cfg = get_measurement_history_column_config()
+			hist_col_cfg["id"] = None
+			edited_hist_df = ui.data_editor(
+				display_df,
+				use_container_width=True,
+				hide_index=True,
+				num_rows="dynamic",
+				column_config=hist_col_cfg,
+				disabled=[
+					"Yaş (Ay)", "Boy Z-Skor", "Boy %", "Boy Dilimi", "Boy Değişimi",
+					"Kilo Z-Skor", "Kilo %", "Kilo Dilimi", "Kilo Değişimi",
+					"İdeal Kilo Aralığı", "İdeal En Az (kg)", "İdeal En Çok (kg)", "İdeal Kilo (kg)", "İdeal Kilo Farkı",
+					"Baş Çevresi Z-Skor", "Baş Çevresi %",
+					"VKİ (BMI)", "VKİ Z-Skor", "VKİ %", "Gelişim Değerlendirmesi"
+				],
+				key=f"history_editor_{student['id']}",
+			)
+			ui.caption("💡 Bu tabloda da **Tarih**, **Boy (cm)**, **Kilo (kg)** ve **Baş Çevresi (cm)** hücrelerini doğrudan düzenleyebilir veya satır seçip silebilirsiniz. Tüm Z-skoru ve persantil sütunları sayısal olarak birbirine bağlıdır.")
 
-		# Detect inline edits or row deletions in tab_history
-		orig_ids = set(display_df["id"].dropna().astype(int).tolist())
-		curr_ids = set(edited_hist_df["id"].dropna().astype(int).tolist()) if "id" in edited_hist_df.columns else set()
-		deleted_ids = orig_ids - curr_ids
-		changed_rows = []
-		if "id" in edited_hist_df.columns:
-			for _, erow in edited_hist_df.iterrows():
-				rid = erow.get("id")
-				if pd.isna(rid) or int(rid) not in records_by_id:
-					continue
-				rid_int = int(rid)
-				orig_r = records_by_id[rid_int]
-				nh = normalize_height(erow.get("Boy (cm)"))
-				nw = normalize_weight(erow.get("Kilo (kg)"), is_adult=is_adult_meas)
-				nhc = normalize_head_circ(erow.get("Baş Çevresi (cm)"))
-				nt_raw = str(erow.get("Tarih") or "").strip()
-				nt = parse_birth_date(nt_raw) or nt_raw[:10]
-				orig_h = float(orig_r["Boy_cm"]) if pd.notna(orig_r["Boy_cm"]) else None
-				orig_w = float(orig_r["Kilo_kg"]) if pd.notna(orig_r["Kilo_kg"]) else None
-				orig_hc = float(orig_r["Bas_Cevresi_cm"]) if (pd.notna(orig_r.get("Bas_Cevresi_cm")) and float(orig_r["Bas_Cevresi_cm"]) > 0) else None
-				if nt:
-					h_diff = (nh is not None) != (orig_h is not None) or (nh is not None and orig_h is not None and abs(nh - orig_h) > 1e-4)
-					w_diff = (nw is not None) != (orig_w is not None) or (nw is not None and orig_w is not None and abs(nw - orig_w) > 1e-4)
-					hc_diff = (nhc is not None) != (orig_hc is not None) or (nhc is not None and orig_hc is not None and abs(nhc - orig_hc) > 1e-4)
-					if h_diff or w_diff or hc_diff or nt != str(orig_r["Tarih"])[:10]:
-						changed_rows.append((rid_int, nt, nh, nw, nhc))
-		if deleted_ids or changed_rows:
-			with connect_db() as connection:
-				for did in deleted_ids:
-					connection.execute("DELETE FROM measurements WHERE id=? AND student_id=?", (int(did), student["id"]))
-				for rid_int, nt, nh, nw, nhc in changed_rows:
-					try:
-						dt_obj = date.fromisoformat(nt)
-					except Exception:
-						dt_obj = date.today()
-					m_ay = age_in_months(student["birth_date"], dt_obj) if student["birth_date"] else None
-					nbmi = (nw / ((nh / 100.0) ** 2)) if (nh and nw and nh > 0 and nw > 0) else None
-					connection.execute(
-						"UPDATE measurements SET measured_on=?, height_cm=?, weight_kg=?, head_circ_cm=?, age_months=?, bmi=? WHERE id=? AND student_id=?",
-						(dt_obj.isoformat(), float(nh) if nh else None, float(nw) if nw else None, float(nhc) if (nhc and nhc > 0) else None, m_ay, nbmi, rid_int, student["id"]),
-					)
-			sync_after_person_mutation(student["id"])
-			ui.success("Tablo üzerindeki ölçüm değişiklikleri kaydedildi.")
-			ui.rerun()
+			orig_ids = set(display_df["id"].dropna().astype(int).tolist())
+			curr_ids = set(edited_hist_df["id"].dropna().astype(int).tolist()) if "id" in edited_hist_df.columns else set()
+			deleted_ids = orig_ids - curr_ids
+			changed_rows = []
+			if "id" in edited_hist_df.columns:
+				for _, erow in edited_hist_df.iterrows():
+					rid = erow.get("id")
+					if pd.isna(rid) or int(rid) not in records_by_id:
+						continue
+					rid_int = int(rid)
+					orig_r = records_by_id[rid_int]
+					nh = normalize_height(erow.get("Boy (cm)"))
+					nw = normalize_weight(erow.get("Kilo (kg)"), is_adult=is_adult_meas)
+					nhc = normalize_head_circ(erow.get("Baş Çevresi (cm)"))
+					nt_raw = str(erow.get("Tarih") or "").strip()
+					nt = parse_birth_date(nt_raw) or nt_raw[:10]
+					orig_h = float(orig_r["Boy_cm"]) if pd.notna(orig_r["Boy_cm"]) else None
+					orig_w = float(orig_r["Kilo_kg"]) if pd.notna(orig_r["Kilo_kg"]) else None
+					orig_hc = float(orig_r["Bas_Cevresi_cm"]) if (pd.notna(orig_r.get("Bas_Cevresi_cm")) and float(orig_r["Bas_Cevresi_cm"]) > 0) else None
+					if nt:
+						h_diff = (nh is not None) != (orig_h is not None) or (nh is not None and orig_h is not None and abs(nh - orig_h) > 1e-4)
+						w_diff = (nw is not None) != (orig_w is not None) or (nw is not None and orig_w is not None and abs(nw - orig_w) > 1e-4)
+						hc_diff = (nhc is not None) != (orig_hc is not None) or (nhc is not None and orig_hc is not None and abs(nhc - orig_hc) > 1e-4)
+						if h_diff or w_diff or hc_diff or nt != str(orig_r["Tarih"])[:10]:
+							changed_rows.append((rid_int, nt, nh, nw, nhc))
+			if deleted_ids or changed_rows:
+				with connect_db() as connection:
+					for did in deleted_ids:
+						connection.execute("DELETE FROM measurements WHERE id=? AND student_id=?", (int(did), student["id"]))
+					for rid_int, nt, nh, nw, nhc in changed_rows:
+						try:
+							dt_obj = date.fromisoformat(nt)
+						except Exception:
+							dt_obj = date.today()
+						m_ay = age_in_months(student["birth_date"], dt_obj) if student["birth_date"] else None
+						nbmi = (nw / ((nh / 100.0) ** 2)) if (nh and nw and nh > 0 and nw > 0) else None
+						connection.execute(
+							"UPDATE measurements SET measured_on=?, height_cm=?, weight_kg=?, head_circ_cm=?, age_months=?, bmi=? WHERE id=? AND student_id=?",
+							(dt_obj.isoformat(), float(nh) if nh else None, float(nw) if nw else None, float(nhc) if (nhc and nhc > 0) else None, m_ay, nbmi, rid_int, student["id"]),
+						)
+				sync_after_person_mutation(student["id"])
+				ui.success("Tablo üzerindeki ölçüm değişiklikleri kaydedildi.")
+				ui.rerun()
 
 	with tab_charts:
-		if not is_section_visible("growth_curves"):
+		_show_growth_curves = is_section_visible("growth_curves")
+		if not _show_growth_curves:
 			ui.info("📈 Büyüme Eğrileri ve Takip Grafiği bölümü Sayfa Ayarları'ndan gizlendi.")
 		else:
 			ui.markdown("##### 📈 Klinik WHO Büyüme Eğrileri ve Persantil Gelişim Takip Grafiği")
-		ui.caption("🩺 **Klinik Büyüme Eğrileri Mantığı:** Büyüme eğrisi, çocuğun boy, kilo veya VKİ ölçümünü doğrudan yaşa göre Dünya Sağlık Örgütü (WHO) persantil kanalları (**3p, 15p, 50p, 85p, 97p**) üzerinde gösterir. Böylece çocuğun kendi genetik persantil kanalında kalıp kalmadığı net olarak değerlendirilir.")
+			ui.caption("🩺 **Klinik Büyüme Eğrileri Mantığı:** Büyüme eğrisi, çocuğun boy, kilo veya VKİ ölçümünü doğrudan yaşa göre Dünya Sağlık Örgütü (WHO) persantil kanalları (**3p, 15p, 50p, 85p, 97p**) üzerinde gösterir. Böylece çocuğun kendi genetik persantil kanalında kalıp kalmadığı net olarak değerlendirilir.")
 
-		if not can_eval_age_m:
+		if not _show_growth_curves:
+			pass
+		elif not can_eval_age_m:
 			if not student["birth_date"]:
 				ui.warning("⚠️ Seçili öğrencinin doğum tarihi girilmediği için yaşa göre büyüme eğrisi ve Z-skorları değerlendirilememektedir. Öğrenci düzenleme formundan doğum tarihini kaydedebilirsiniz.")
 			else:
@@ -28019,7 +28464,11 @@ def render_school_screening() -> None:
 						use_container_width=True,
 					)
 
-				ui.caption(f"Listelenen: **{len(filtered_students)}** / {len(stu_rows)} öğrenci · Sağdaki butonla tarama penceresini açabilirsiniz.")
+				if not is_section_visible("screening_class_table"):
+					ui.info("📋 Sınıf Sağlık Taraması listesi Sayfa Ayarları'ndan gizlendi.")
+					filtered_students = []
+				else:
+					ui.caption(f"Listelenen: **{len(filtered_students)}** / {len(stu_rows)} öğrenci · Sağdaki butonla tarama penceresini açabilirsiniz.")
 
 				# Render each student card
 				for s in filtered_students:
@@ -33187,35 +33636,36 @@ def render_reports() -> None:
 			_df.to_excel(_w, index=False, sheet_name="Ozel_Gereksinim_Bakim")
 		return _b.getvalue()
 
-	with ui.expander("⚡ Hızlı Resmi Liste & Acil Eylem Paketleri (Tek Tık Excel İndir)", expanded=False):
-		qp1, qp2, qp3 = ui.columns(3)
-		with qp1:
-			ui.download_button(
-				"🚨 Alerji & Kronik Acil Liste (.xlsx)",
-				data=_build_quick_emergency_roster_xlsx,
-				file_name=f"Alerji_Kronik_Acil_Eylem_Listesi_{date.today().isoformat()}.xlsx",
-				mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-				key="btn_rep_quick_allergy_xlsx",
-				use_container_width=True,
-			)
-		with qp2:
-			ui.download_button(
-				"💊 Aktif Okul İlaç Listesi (.xlsx)",
-				data=_build_quick_active_meds_xlsx,
-				file_name=f"Aktif_Okul_Ilac_Takip_Listesi_{date.today().isoformat()}.xlsx",
-				mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-				key="btn_rep_quick_meds_xlsx",
-				use_container_width=True,
-			)
-		with qp3:
-			ui.download_button(
-				"♿ Özel Gereksinim & Bakım Planı (.xlsx)",
-				data=_build_quick_special_needs_xlsx,
-				file_name=f"Ozel_Gereksinim_ve_Bakim_Plani_{date.today().isoformat()}.xlsx",
-				mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-				key="btn_rep_quick_spneeds_xlsx",
-				use_container_width=True,
-			)
+	if is_section_visible("reports_export"):
+		with ui.expander("⚡ Hızlı Resmi Liste & Acil Eylem Paketleri (Tek Tık Excel İndir)", expanded=False):
+			qp1, qp2, qp3 = ui.columns(3)
+			with qp1:
+				ui.download_button(
+					"🚨 Alerji & Kronik Acil Liste (.xlsx)",
+					data=_build_quick_emergency_roster_xlsx,
+					file_name=f"Alerji_Kronik_Acil_Eylem_Listesi_{date.today().isoformat()}.xlsx",
+					mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+					key="btn_rep_quick_allergy_xlsx",
+					use_container_width=True,
+				)
+			with qp2:
+				ui.download_button(
+					"💊 Aktif Okul İlaç Listesi (.xlsx)",
+					data=_build_quick_active_meds_xlsx,
+					file_name=f"Aktif_Okul_Ilac_Takip_Listesi_{date.today().isoformat()}.xlsx",
+					mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+					key="btn_rep_quick_meds_xlsx",
+					use_container_width=True,
+				)
+			with qp3:
+				ui.download_button(
+					"♿ Özel Gereksinim & Bakım Planı (.xlsx)",
+					data=_build_quick_special_needs_xlsx,
+					file_name=f"Ozel_Gereksinim_ve_Bakim_Plani_{date.today().isoformat()}.xlsx",
+					mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+					key="btn_rep_quick_spneeds_xlsx",
+					use_container_width=True,
+				)
 
 	tab_dyn_scr, tab_meb_annual, tab_classic = ui.tabs([
 		"🏫 Tarih Bazlı Toplu Tarama & Persantil Raporu",
@@ -34621,15 +35071,18 @@ def render_documents_depot() -> None:
 	ui.markdown("---")
 	if not is_section_visible("docs_list"):
 		ui.info("🗃️ Depodaki Belgeler Listesi Sayfa Ayarları'ndan gizlendi.")
-	else:
-		ui.markdown("#### 🗃️ Depodaki Belgeler ve Pencere Yöneticisi")
+		return
+	ui.markdown("#### 🗃️ Depodaki Belgeler ve Pencere Yöneticisi")
 
+	_depot_layouts = ["Büyük Kartlar (3'lü Izgara)", "Orta Kartlar (4'lü Izgara)", "Küçük Kartlar (6'lı Izgara)", "Detaylı Liste"]
+	_saved_dep_lay = get_app_settings().get("depot_default_view_layout", "Orta Kartlar (4'lü Izgara)")
+	_dep_lay_idx = _depot_layouts.index(_saved_dep_lay) if _saved_dep_lay in _depot_layouts else 1
 	toolbar_c1, toolbar_c2, toolbar_c3, toolbar_c4 = ui.columns([1.5, 1.8, 1.4, 2.0])
 	with toolbar_c1:
 		view_layout = ui.selectbox(
 			"📐 Kart Boyutu",
-			["Büyük Kartlar (3'lü Izgara)", "Orta Kartlar (4'lü Izgara)", "Küçük Kartlar (6'lı Izgara)", "Detaylı Liste"],
-			index=1,
+			_depot_layouts,
+			index=_dep_lay_idx,
 			key="depot_layout_choice"
 		)
 	with toolbar_c2:
@@ -35499,8 +35952,8 @@ SETTINGS_GROUPS_META: list[dict[str, str]] = [
 	},
 	{
 		"key": "🩺 Klinik & WHO",
-		"desc": "Hızlı şikayet/işlem şablonları, NANDA-I bakım protokolleri ve WHO referansları",
-		"keywords": "klinik şablon şikayet müdahale nanda bakım planı protokol who lms persantil referans büyüme",
+		"desc": "Hızlı şikayet/işlem şablonları, NANDA-I bakım protokolleri, klinik alarm eşikleri, yurt kapasitesi ve WHO referansları",
+		"keywords": "klinik şablon şikayet müdahale nanda bakım planı protokol who lms persantil referans büyüme salgın buzdolabı soğuk zincir skt diyabet hipoglisemi yurt pansiyon müşahede izolasyon",
 	},
 	{
 		"key": "🤖 Yapay Zekâ & KVKK",
@@ -35600,7 +36053,7 @@ def run_system_health_and_integrity_check(*, repair_orphans: bool = False) -> di
 		)
 
 	try:
-		inv_al = get_infirmary_inventory_alerts(days_horizon=30)
+		inv_al = get_infirmary_inventory_alerts()
 		inv_expired = len(inv_al["expired"])
 		inv_critical = len(inv_al["critical_stock"])
 	except Exception:
@@ -36087,9 +36540,12 @@ def render_settings() -> None:
 					th_idx = th_opts.index(cur_th) if cur_th in th_opts else 1
 					with ui_c3:
 						sel_th = ui.selectbox("📊 Tablo Yüksekliği (px)", th_opts, index=th_idx, key="cfg_tbl_height")
+					dep_lay_opts = ["Büyük Kartlar (3'lü Izgara)", "Orta Kartlar (4'lü Izgara)", "Küçük Kartlar (6'lı Izgara)", "Detaylı Liste"]
+					cur_dep_lay = current_cfg.get("depot_default_view_layout", "Orta Kartlar (4'lü Izgara)")
+					dl_idx = dep_lay_opts.index(cur_dep_lay) if cur_dep_lay in dep_lay_opts else 1
 					with ui_c4:
-						ui.write("")
-						sel_show_addr = ui.toggle("Özet kartta açık adres", value=(current_cfg.get("show_address_in_summary", "1") == "1"), key="cfg_show_addr")
+						sel_dep_lay = ui.selectbox("📁 Evrak Deposu Görünümü", dep_lay_opts, index=dl_idx, key="cfg_depot_view_layout")
+					sel_show_addr = ui.toggle("Özet kartta açık adres bilgisini göster", value=(current_cfg.get("show_address_in_summary", "1") == "1"), key="cfg_show_addr")
 
 					# Canlı Mini Önizleme Kartı
 					prev_tp = THEME_PRESETS.get(cur_theme, THEME_PRESETS["Klinik Turkuaz (Varsayılan)"])
@@ -36114,8 +36570,10 @@ def render_settings() -> None:
 							"dark_mode_adaptation": sel_dark_mode,
 							"language": sel_lang,
 							"default_table_height": sel_th,
+							"depot_default_view_layout": sel_dep_lay,
 							"show_address_in_summary": "1" if sel_show_addr else "0",
 						})
+						ui.session_state.pop("depot_layout_choice", None)
 						ui.success("✅ Görünüm ve çalışma alanı ayarları kaydedildi.")
 						ui.rerun()
 
@@ -36440,12 +36898,16 @@ def render_settings() -> None:
 					if ui.button("✅ Tümünü Göster", key="btn_sec_preset_all", use_container_width=True):
 						all_enabled = {sec_k: True for _p, s_map in PAGE_SECTIONS_REGISTRY.items() for sec_k in s_map}
 						save_app_settings({"page_sections_visibility": _json.dumps(all_enabled, ensure_ascii=False)})
+						for _sk in all_enabled:
+							ui.session_state.pop(f"sec_chk_{_sk}", None)
 						ui.success("Tüm sayfa bölümleri görünür yapıldı.")
 						ui.rerun()
 				with pr_c2:
 					if ui.button("⚡ Sade & Hızlı Görünüm", key="btn_sec_preset_compact", use_container_width=True):
 						compact_map = {sec_k: sec_data.get("essential", sec_data["default"]) for _p, s_map in PAGE_SECTIONS_REGISTRY.items() for sec_k, sec_data in s_map.items()}
 						save_app_settings({"page_sections_visibility": _json.dumps(compact_map, ensure_ascii=False)})
+						for _sk in compact_map:
+							ui.session_state.pop(f"sec_chk_{_sk}", None)
 						ui.success("Sade çalışma görünümü uygulandı.")
 						ui.rerun()
 				with pr_c3:
@@ -36476,11 +36938,15 @@ def render_settings() -> None:
 				with sp_c1:
 					if ui.button("✅ Tüm Alanlar", key="btn_scr_preset_all", use_container_width=True):
 						save_app_settings({"screening_visible_fields": ",".join(SCREENING_FIELDS_INFO.keys())})
+						for _fk in SCREENING_FIELDS_INFO:
+							ui.session_state.pop(f"scr_cfg_chk_{_fk}", None)
 						ui.success("Tüm tarama alanları açıldı.")
 						ui.rerun()
 				with sp_c2:
 					if ui.button("🎯 Temel Alanlar", key="btn_scr_preset_basic", use_container_width=True):
 						save_app_settings({"screening_visible_fields": "height_cm,weight_kg,temperature_c,pulse_bpm,wears_glasses,hair_screening"})
+						for _fk in SCREENING_FIELDS_INFO:
+							ui.session_state.pop(f"scr_cfg_chk_{_fk}", None)
 						ui.success("Temel tarama alanları seçildi.")
 						ui.rerun()
 				with ui.form("form_screening_fields_cfg"):
@@ -36516,11 +36982,15 @@ def render_settings() -> None:
 				with mp_c1:
 					if ui.button("🔘 Tüm Alanlar", key="btn_med_preset_all", use_container_width=True):
 						save_app_settings({"medication_visible_fields": ",".join(MEDICATION_FIELDS_INFO.keys())})
+						for _fk in MEDICATION_FIELDS_INFO:
+							ui.session_state.pop(f"chk_med_field_{_fk}", None)
 						ui.success("Tüm ilaç alanları açıldı.")
 						ui.rerun()
 				with mp_c2:
 					if ui.button("⚡ Temel Alanlar", key="btn_med_preset_basic", use_container_width=True):
 						save_app_settings({"medication_visible_fields": "med_route,dosage_pattern,dose_unit,meal_relation,duration_days,active_days"})
+						for _fk in MEDICATION_FIELDS_INFO:
+							ui.session_state.pop(f"chk_med_field_{_fk}", None)
 						ui.success("Temel ilaç alanları seçildi.")
 						ui.rerun()
 				with ui.form("form_medication_fields_cfg"):
@@ -36550,9 +37020,10 @@ def render_settings() -> None:
 		# GRUP 5: KLİNİK & WHO
 		# ======================================================================
 		elif active_sec == "🩺 Klinik & WHO":
-			t_q_tpl, t_nanda, t_who = ui.tabs([
+			t_q_tpl, t_nanda, t_thresh, t_who = ui.tabs([
 				"⚡ Hızlı Şikayet & İşlem",
 				"📋 NANDA-I Bakım Protokolleri",
+				"🚨 Klinik Eşikler & Yurt",
 				"📏 WHO Büyüme Referansları",
 			], orientation="segmented")
 
@@ -36584,6 +37055,8 @@ def render_settings() -> None:
 							"custom_civilian_symptoms": DEFAULT_APP_SETTINGS["custom_civilian_symptoms"],
 							"custom_civilian_actions": DEFAULT_APP_SETTINGS["custom_civilian_actions"],
 						})
+						for _qk in ("cfg_stu_syms", "cfg_stu_acts", "cfg_civ_syms", "cfg_civ_acts"):
+							ui.session_state.pop(_qk, None)
 						ui.success("Varsayılan klinik şablonlar yüklendi.")
 						ui.rerun()
 
@@ -36745,6 +37218,106 @@ def render_settings() -> None:
 						ui.success("Tüm protokoller sıfırlandı.")
 						ui.rerun()
 
+			with t_thresh:
+				ui.markdown("### 🚨 Klinik Uyarı Eşikleri, Soğuk Zincir, Diyabet ve Okul Yurdu Ayarları")
+				ui.caption("Genel Bakış, Revir Kaydı, İlaç Takip, Sarf Depo, Diyabet ve Okul Yurdu sayfalarında kullanılan klinik ikaz eşiklerini ve kurum varsayılanlarını buradan yönetin.")
+
+				with ui.container(border=True):
+					ui.markdown("##### 🦠 Salgın Radarı, Tekrarlayan Başvuru & Bulaşıcı İzolasyon")
+					th_c1, th_c2, th_c3, th_c4, th_c5 = ui.columns(5)
+					with th_c1:
+						v_ob_days = int(ui.number_input("Salgın Tarama (Gün)", min_value=1, max_value=30, value=int(float(current_cfg.get("outbreak_window_days", "5") or 5)), step=1, key="cfg_th_ob_days"))
+					with th_c2:
+						v_ob_min = int(ui.number_input("Salgın Küme (Vaka)", min_value=2, max_value=20, value=int(float(current_cfg.get("outbreak_min_cases", "3") or 3)), step=1, key="cfg_th_ob_min"))
+					with th_c3:
+						v_rep_days = int(ui.number_input("Tekrar Vizit (Gün)", min_value=1, max_value=60, value=int(float(current_cfg.get("repeat_visit_window_days", "7") or 7)), step=1, key="cfg_th_rep_days"))
+					with th_c4:
+						v_rep_cnt = int(ui.number_input("Tekrar Vizit (Adet)", min_value=2, max_value=15, value=int(float(current_cfg.get("repeat_visit_min_count", "2") or 2)), step=1, key="cfg_th_rep_cnt"))
+					with th_c5:
+						v_iso_days = int(ui.number_input("Varsayılan İzolasyon (Gün)", min_value=1, max_value=30, value=int(float(current_cfg.get("default_isolation_days", "5") or 5)), step=1, key="cfg_th_iso_days"))
+
+				with ui.container(border=True):
+					ui.markdown("##### 💊 İlaç Takip, Sarf Malzeme SKT & Soğuk Zincir Buzdolabı Sınırları")
+					md_c1, md_c2, md_c3, md_c4, md_c5 = ui.columns(5)
+					with md_c1:
+						v_inv_hor = int(ui.number_input("Sarf SKT İkaz Ufku (Gün)", min_value=7, max_value=180, value=int(float(current_cfg.get("inventory_expiry_warn_days", "30") or 30)), step=1, key="cfg_th_inv_days"))
+					with md_c2:
+						v_med_grc = int(ui.number_input("Geciken Doz Alarmı (Dk)", min_value=5, max_value=120, value=int(float(current_cfg.get("med_overdue_grace_minutes", "15") or 15)), step=5, key="cfg_th_med_grace"))
+					with md_c3:
+						v_med_low = int(ui.number_input("Düşük İlaç Stoku (Doz Katı)", min_value=1, max_value=15, value=int(float(current_cfg.get("med_low_stock_dose_multiplier", "3") or 3)), step=1, key="cfg_th_med_low"))
+					with md_c4:
+						v_fr_min = float(ui.number_input("Buzdolabı Alt Sınır (°C)", min_value=-10.0, max_value=10.0, value=float(current_cfg.get("fridge_min_temp_c", "2.0") or 2.0), step=0.5, key="cfg_th_fr_min"))
+					with md_c5:
+						v_fr_max = float(ui.number_input("Buzdolabı Üst Sınır (°C)", min_value=2.0, max_value=20.0, value=float(current_cfg.get("fridge_max_temp_c", "8.0") or 8.0), step=0.5, key="cfg_th_fr_max"))
+
+				with ui.container(border=True):
+					ui.markdown("##### 💉 Diyabet Yeni Profil Varsayılanları & 🏨 Okul Yurdu / Pansiyon Parametreleri")
+					dy_c1, dy_c2, dy_c3, dy_c4, dy_c5, dy_c6 = ui.columns([1.0, 1.0, 1.0, 1.0, 1.1, 1.6])
+					with dy_c1:
+						v_db_tgt = int(ui.number_input("Hedef KŞ (mg/dL)", min_value=80, max_value=180, value=int(float(current_cfg.get("diabetes_default_target_bg", "120") or 120)), step=5, key="cfg_th_db_tgt"))
+					with dy_c2:
+						v_db_hypo = int(ui.number_input("Hipoglisemi (<mg/dL)", min_value=50, max_value=90, value=int(float(current_cfg.get("diabetes_default_hypo_bg", "70") or 70)), step=5, key="cfg_th_db_hypo"))
+					with dy_c3:
+						v_db_hyper = int(ui.number_input("Hiper/Keton (≥mg/dL)", min_value=180, max_value=350, value=int(float(current_cfg.get("diabetes_default_hyper_bg", "250") or 250)), step=10, key="cfg_th_db_hyper"))
+					with dy_c4:
+						v_dorm_cap = int(ui.number_input("Yurt Müşahede Yatak", min_value=1, max_value=20, value=int(float(current_cfg.get("dorm_observation_bed_capacity", "4") or 4)), step=1, key="cfg_th_dorm_cap"))
+					with dy_c5:
+						v_dorm_blk = ui.text_input("Varsayılan Yurt Bloğu", value=current_cfg.get("dorm_default_block_name", "A Blok"), key="cfg_th_dorm_blk")
+					with dy_c6:
+						shift_opts = ["17:00 - 08:00 Gece Nöbeti", "Hafta Sonu 24 Saat Nöbeti", "08:00 - 17:00 Gündüz Devir"]
+						cur_sh = current_cfg.get("dorm_default_shift_label", shift_opts[0])
+						v_dorm_sh = ui.selectbox("Varsayılan Yurt Nöbeti", shift_opts, index=(shift_opts.index(cur_sh) if cur_sh in shift_opts else 0), key="cfg_th_dorm_shift")
+
+				th_b1, th_b2 = ui.columns([2, 1])
+				with th_b1:
+					if ui.button("💾 Klinik Eşikleri ve Yurt Ayarlarını Kaydet", type="primary", key="btn_save_clinical_thresholds", use_container_width=True):
+						if v_fr_min >= v_fr_max:
+							ui.error("Buzdolabı alt sıcaklık sınırı üst sınırdan küçük olmalıdır.")
+						else:
+							save_app_settings({
+								"outbreak_window_days": str(v_ob_days),
+								"outbreak_min_cases": str(v_ob_min),
+								"repeat_visit_window_days": str(v_rep_days),
+								"repeat_visit_min_count": str(v_rep_cnt),
+								"default_isolation_days": str(v_iso_days),
+								"inventory_expiry_warn_days": str(v_inv_hor),
+								"med_overdue_grace_minutes": str(v_med_grc),
+								"med_low_stock_dose_multiplier": str(v_med_low),
+								"fridge_min_temp_c": f"{v_fr_min:.1f}",
+								"fridge_max_temp_c": f"{v_fr_max:.1f}",
+								"diabetes_default_target_bg": str(v_db_tgt),
+								"diabetes_default_hypo_bg": str(v_db_hypo),
+								"diabetes_default_hyper_bg": str(v_db_hyper),
+								"dorm_observation_bed_capacity": str(v_dorm_cap),
+								"dorm_default_block_name": (v_dorm_blk.strip() or "A Blok"),
+								"dorm_default_shift_label": v_dorm_sh,
+							})
+							ui.session_state.pop("ov_outbreak_days", None)
+							ui.session_state.pop("ov_outbreak_min", None)
+							ui.success("✅ Tüm klinik eşikler, soğuk zincir sınırları ve yurt parametreleri kaydedildi.")
+							ui.rerun()
+				with th_b2:
+					if ui.button("↺ Varsayılan Eşiklere Dön", type="secondary", key="btn_reset_clinical_thresholds", use_container_width=True):
+						reset_th_keys = (
+							"outbreak_window_days", "outbreak_min_cases", "repeat_visit_window_days",
+							"repeat_visit_min_count", "default_isolation_days", "inventory_expiry_warn_days",
+							"med_overdue_grace_minutes", "med_low_stock_dose_multiplier", "fridge_min_temp_c",
+							"fridge_max_temp_c", "diabetes_default_target_bg", "diabetes_default_hypo_bg",
+							"diabetes_default_hyper_bg", "dorm_observation_bed_capacity",
+							"dorm_default_block_name", "dorm_default_shift_label",
+						)
+						save_app_settings({rk: DEFAULT_APP_SETTINGS[rk] for rk in reset_th_keys})
+						for wk in (
+							"cfg_th_ob_days", "cfg_th_ob_min", "cfg_th_rep_days", "cfg_th_rep_cnt",
+							"cfg_th_iso_days", "cfg_th_inv_days", "cfg_th_med_grace", "cfg_th_med_low",
+							"cfg_th_fr_min", "cfg_th_fr_max", "cfg_th_db_tgt", "cfg_th_db_hypo",
+							"cfg_th_db_hyper", "cfg_th_dorm_cap", "cfg_th_dorm_blk", "cfg_th_dorm_shift",
+							"ov_outbreak_days", "ov_outbreak_min",
+						):
+							ui.session_state.pop(wk, None)
+						ui.success("Varsayılan klinik eşikler geri yüklendi.")
+						ui.rerun()
+
 			with t_who:
 				ui.markdown("### 📏 WHO LMS Persantil ve Büyüme Referans Tablosu")
 				ui.metric("Kayıtlı WHO LMS Referans Satırı", _lms_cnt)
@@ -36828,62 +37401,85 @@ def render_settings() -> None:
 						else:
 							ui.warning("⚠️ " + "  ·  ".join(_hc_rep.get("summary_lines") or []))
 
+				cur_bkp_enabled = str(current_cfg.get("auto_backup_enabled", "1")).strip() != "0"
+				cur_bkp_max = max(3, min(120, int(str(current_cfg.get("auto_backup_max_count") or "15").strip() or 15)))
+				cur_bkp_pre_rst = str(current_cfg.get("auto_backup_before_restore", "1")).strip() != "0"
+
 				with ui.container(border=True):
-					ui.markdown("#### 💾 Otomatik Yedekleme & Hızlı Geri Yükleme")
-					ui.caption(f"Her gün ilk açılışta `{AUTO_BACKUP_DIR.name}/` klasörüne otomatik yedek alınır (en fazla 15 güncel yedek).")
+					ui.markdown("#### 💾 Otomatik Yedekleme Politikası & Hızlı Geri Yükleme")
+					ui.caption(f"SQLite online `backup()` motoru ile `{AUTO_BACKUP_DIR.name}/` klasörüne WAL-güvenli tam tutarlı yedek alınır.")
 					bkp_flash = ui.session_state.pop("_auto_backup_flash", None)
 					if isinstance(bkp_flash, str) and bkp_flash:
 						ui.success(bkp_flash)
-					bkp_rows = auto_bkps
+
+					bp_c1, bp_c2, bp_c3, bp_c4 = ui.columns([1.4, 1.1, 1.5, 1.1], vertical_alignment="center")
+					with bp_c1:
+						tog_auto_bkp = ui.toggle("Açılışta günlük otomatik yedek", value=cur_bkp_enabled, key="cfg_auto_bkp_enabled")
+					with bp_c2:
+						max_opts = ["5", "10", "15", "30", "60"]
+						m_str = str(cur_bkp_max) if str(cur_bkp_max) in max_opts else "15"
+						sel_max_bkp = ui.selectbox("Saklama Limiti (Adet)", max_opts, index=max_opts.index(m_str), key="cfg_auto_bkp_max")
+					with bp_c3:
+						tog_pre_rst = ui.toggle("Geri yükleme öncesi kurtarma kopyası al", value=cur_bkp_pre_rst, key="cfg_auto_bkp_pre_rst")
+					with bp_c4:
+						if ui.button("💾 Politikayı Kaydet", type="secondary", key="btn_save_bkp_policy", use_container_width=True):
+							save_app_settings({
+								"auto_backup_enabled": "1" if tog_auto_bkp else "0",
+								"auto_backup_max_count": sel_max_bkp,
+								"auto_backup_before_restore": "1" if tog_pre_rst else "0",
+							})
+							_prune_auto_backups(AUTO_BACKUP_DIR, max_backups=int(sel_max_bkp))
+							ui.session_state["_auto_backup_flash"] = "✅ Otomatik yedekleme politikası kaydedildi."
+							ui.rerun()
+
+					ui.divider()
+					bkp_rows = list_auto_backups()
 					act_bkp_c1, act_bkp_c2 = ui.columns([1.4, 2.2])
 					with act_bkp_c1:
 						if ui.button("⚡ Şimdi Manuel Yedek Oluştur", type="primary", key="btn_manual_auto_backup", use_container_width=True):
-							created_bkp = run_daily_auto_backup(max_backups=15, force=True)
+							created_bkp = run_daily_auto_backup(max_backups=cur_bkp_max, force=True)
 							if created_bkp:
 								ui.session_state["_auto_backup_flash"] = f"✅ Yeni yedek oluşturuldu: `{created_bkp.name}` ({format_file_size(created_bkp.stat().st_size)})"
 								ui.rerun()
 					with act_bkp_c2:
-						ui.caption(f"📁 Klasör: `{AUTO_BACKUP_DIR}` · Toplam: **{len(bkp_rows)} / 15**")
+						ui.caption(f"📁 Klasör: `{AUTO_BACKUP_DIR}` · Toplam: **{len(bkp_rows)} / {cur_bkp_max}**")
 					if bkp_rows:
 						ui.dataframe(pd.DataFrame([{"Yedek Dosyası": r["name"], "Tarih / Saat": r["modified_at"], "Boyut": r["size_str"]} for r in bkp_rows]), use_container_width=True, hide_index=True, height=min(220, max(110, 48 + len(bkp_rows) * 34)))
 						bkp_map = {f"{r['name']} ({r['modified_at']} · {r['size_str']})": r for r in bkp_rows}
 						sel_bkp = bkp_map[ui.selectbox("İşlem Yapılacak Yedek", list(bkp_map.keys()), key="sel_auto_backup_file")]
 						sel_bkp_path: Path = sel_bkp["path"]
-						confirm_auto_rst = ui.checkbox("Seçili yedeği aktif veritabanının üzerine geri yüklemeyi onaylıyorum", value=False, key="chk_confirm_auto_restore")
-						bkp_btn1, bkp_btn2 = ui.columns(2)
+						confirm_auto_rst = ui.checkbox("Seçili yedeği aktif veritabanının üzerine geri yüklemeyi veya silmeyi onaylıyorum", value=False, key="chk_confirm_auto_restore")
+						bkp_btn1, bkp_btn2, bkp_btn3 = ui.columns([1.3, 1.3, 0.9])
 						with bkp_btn1:
-							ui.download_button("📥 Seçili Yedeği İndir", data=(lambda _p=sel_bkp_path: _p.read_bytes() if _p.exists() else b""), file_name=sel_bkp_path.name, mime="application/octet-stream", type="secondary", key="btn_dl_selected_auto_backup", use_container_width=True)
+							ui.download_button("📥 Seçili Yedeği İndir", data=(lambda _p=sel_bkp_path: export_consistent_sqlite_bytes(_p) if _p.exists() else b""), file_name=sel_bkp_path.name, mime="application/octet-stream", type="secondary", key="btn_dl_selected_auto_backup", use_container_width=True)
 						with bkp_btn2:
 							if ui.button("⏪ Seçili Yedeği Geri Yükle", type="secondary", disabled=not confirm_auto_rst, key="btn_restore_selected_auto_backup", use_container_width=True):
 								try:
 									if restore_auto_backup_file(sel_bkp_path):
-										ui.session_state["_auto_backup_flash"] = f"✅ `{sel_bkp_path.name}` başarıyla geri yüklendi!"
+										ui.session_state["_auto_backup_flash"] = f"✅ `{sel_bkp_path.name}` doğrulandı ve başarıyla geri yüklendi!"
 										ui.rerun()
 								except Exception as rst_exc:
 									ui.error(f"Geri yükleme hatası: {rst_exc}")
+						with bkp_btn3:
+							if ui.button("🗑️ Yedeği Sil", type="secondary", disabled=not confirm_auto_rst, key="btn_delete_selected_auto_backup", use_container_width=True):
+								try:
+									sel_bkp_path.unlink(missing_ok=True)
+									ui.session_state["_auto_backup_flash"] = f"🗑️ `{sel_bkp_path.name}` silindi."
+									ui.rerun()
+								except Exception as del_exc:
+									ui.error(f"Silme hatası: {del_exc}")
 
-				# ON-DEMAND TAM SİSTEM YEDEĞİ (.ZIP) — Sayfa açılışında donma yok!
+				# ON-DEMAND TAM SİSTEM YEDEĞİ (.ZIP) — WAL-Güvenli + Tüm Eğitim Yılları + Master DB + Evraklar
 				with ui.container(border=True):
-					ui.markdown("#### 📦 Eksiksiz Sistem Yedeği (.ZIP Arşivi — İsteğe Bağlı Üretim)")
-					ui.caption("Veritabanı, tüm JSON kişi dosyaları ve tüm evrak deposu yalnızca aşağıdaki butona bastığınızda paketlenir (sayfa açılış hızı korunur).")
+					ui.markdown("#### 📦 Eksiksiz Sistem Yedeği (.ZIP Arşivi — Tüm Eğitim Yılları & WAL-Güvenli)")
+					ui.caption("Ana veritabanı, tüm eğitim öğretim yılları (`egitim_yillari/*`), tüm JSON kişi dosyaları, evrak deposu ve MEB sertifikası tutarlı anlık görüntü (snapshot) olarak paketlenir.")
 					zc1, zc2 = ui.columns([1.4, 1.8])
 					with zc1:
 						if ui.button("⚙️ Tam Sistem ZIP Paketini Hazırla", type="primary", key="btn_prepare_full_zip", use_container_width=True):
-							import zipfile
-							zbuf = io.BytesIO()
-							with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as zf:
-								if curr_db.exists():
-									zf.write(curr_db, arcname="revir_defteri.db")
-								if curr_pdir.exists():
-									for pf in curr_pdir.glob("*.json"):
-										zf.write(pf, arcname=f"kisi_verileri/{pf.name}")
-								if EVRAKLAR_DIR.exists():
-									for ef in EVRAKLAR_DIR.iterdir():
-										if ef.is_file() and not ef.name.startswith("."):
-											zf.write(ef, arcname=f"revir_evraklari/{ef.name}")
+							zip_bytes, zip_fname = build_full_system_backup_zip_bytes()
 							ui.session_state["_prepared_full_zip"] = {
-								"bytes": zbuf.getvalue(),
-								"name": f"Revir_Defteri_Tam_Yedek_{active_ay['name'].replace('-', '_')}_{date.today().isoformat()}.zip",
+								"bytes": zip_bytes,
+								"name": zip_fname,
 							}
 					prep_zip = ui.session_state.get("_prepared_full_zip")
 					with zc2:
@@ -36906,7 +37502,15 @@ def render_settings() -> None:
 						ui.markdown("##### 📥 Yalnızca SQLite (.db) & Senkronizasyon")
 						if curr_db.exists():
 							db_sz = curr_db.stat().st_size
-							ui.download_button(f"💾 SQLite .db İndir ({format_file_size(db_sz)})", data=lambda _p=curr_db: _p.read_bytes(), file_name=f"revir_defteri_{active_ay['name'].replace('-', '_')}_{date.today().isoformat()}.db", mime="application/octet-stream", type="secondary", use_container_width=True, key="btn_dl_cur_sqlite_db_lazy")
+							ui.download_button(
+								f"💾 SQLite .db İndir ({format_file_size(db_sz)})",
+								data=lambda _p=curr_db: export_consistent_sqlite_bytes(_p),
+								file_name=f"revir_defteri_{active_ay['name'].replace('-', '_')}_{date.today().isoformat()}.db",
+								mime="application/octet-stream",
+								type="secondary",
+								use_container_width=True,
+								key="btn_dl_cur_sqlite_db_lazy",
+							)
 						if ui.button("🔄 Kişi Dosyalarını & Persantilleri Eşitle (VACUUM)", use_container_width=True, key="btn_vacuum_sync"):
 							sync_student_measurements()
 							cnt_files = sync_all_person_data_files()
@@ -36922,31 +37526,26 @@ def render_settings() -> None:
 						if restore_file is not None:
 							confirm_ext_rst = ui.checkbox("Aktif verilerin üzerine yazılmasını onaylıyorum", value=False, key="chk_confirm_ext_restore")
 							if ui.button("⚠️ Seçili Yedeği Geri Yükle", type="secondary", disabled=not confirm_ext_rst, use_container_width=True, key="btn_exec_ext_restore"):
-								import zipfile
 								raw_data = restore_file.getvalue()
-								if restore_file.name.endswith(".zip"):
+								if restore_file.name.lower().endswith(".zip"):
 									try:
-										with zipfile.ZipFile(io.BytesIO(raw_data)) as r_zf:
-											for z_item in r_zf.namelist():
-												if z_item == "revir_defteri.db":
-													curr_db.write_bytes(r_zf.read(z_item))
-												elif z_item.startswith("kisi_verileri/") and z_item.endswith(".json"):
-													(curr_pdir / Path(z_item).name).write_bytes(r_zf.read(z_item))
-												elif z_item.startswith("revir_evraklari/") and not Path(z_item).name.startswith("."):
-													if Path(z_item).name:
-														(EVRAKLAR_DIR / Path(z_item).name).write_bytes(r_zf.read(z_item))
-										clear_all_data_caches()
-										ui.success("✅ ZIP yedeği geri yüklendi!")
+										rst_stats = restore_full_system_backup_zip_bytes(raw_data, create_safety_backup=cur_bkp_pre_rst)
+										ui.session_state["_auto_backup_flash"] = (
+											f"✅ ZIP yedeği doğrulandı ve geri yüklendi! "
+											f"({rst_stats['dbs_restored']} veritabanı, {rst_stats['json_files_restored']} kişi dosyası, {rst_stats['docs_restored']} evrak)"
+										)
 										ui.rerun()
 									except Exception as e:
-										ui.error(f"ZIP hatası: {e}")
+										ui.error(f"ZIP geri yükleme hatası: {e}")
 								elif raw_data[:15] == b"SQLite format 3":
-									curr_db.write_bytes(raw_data)
-									clear_all_data_caches()
-									ui.success("✅ SQLite veritabanı geri yüklendi!")
-									ui.rerun()
+									try:
+										restore_sqlite_database_safely(raw_data, curr_db, create_safety_backup=cur_bkp_pre_rst)
+										ui.session_state["_auto_backup_flash"] = "✅ SQLite veritabanı bütünlük kontrolünden geçti ve WAL-güvenli olarak geri yüklendi!"
+										ui.rerun()
+									except Exception as db_exc:
+										ui.error(f"Veritabanı geri yükleme hatası: {db_exc}")
 								else:
-									ui.error("Geçersiz yedek dosyası.")
+									ui.error("Geçersiz yedek dosyası (yalnızca geçerli SQLite3 .db veya sistem .zip arşivi yüklenebilir).")
 
 			with t_imp:
 				ui.markdown("### 📥 Öğrenci, Şube ve Servis Listesi İçe Aktarma")
@@ -37630,6 +38229,9 @@ def render_insulin_diabetes() -> None:
 
 
 def render_cafeteria_page() -> None:
+	if not is_section_visible("cafeteria_main"):
+		ui.info("🍽️ Yemekhane Yönetimi ana görünümü Sayfa Ayarları'ndan gizlendi.")
+		return
 	caf.render_cafeteria_management_page(
 		{
 			"connect_db": connect_db,
