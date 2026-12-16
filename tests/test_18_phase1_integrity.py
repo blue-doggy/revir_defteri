@@ -2,6 +2,7 @@
 """Faz 1 kritik çalışma zamanı hataları ve veri bütünlüğü doğrulama testleri."""
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import math
@@ -121,21 +122,21 @@ class TestPhase1Integrity(unittest.TestCase):
             src_year_id = int(y_cur.lastrowid)
 
         shutil.copy2(self.db_p, src_db)
-        with sqlite3.connect(src_db) as sconn:
-            sconn.execute("DELETE FROM visits")
-            sconn.execute("DELETE FROM students")
-            sconn.execute("INSERT OR IGNORE INTO classes(name) VALUES ('6-B')")
-            scid = sconn.execute("SELECT id FROM classes WHERE name='6-B'").fetchone()[0]
-            sconn.execute(
-                """INSERT INTO students(id, class_id, person_type, student_no, full_name, sex, birth_date, has_disability)
-                   VALUES (?, ?, 'Öğrenci', '999', 'Aktarılan Farklı Öğrenci', 'E', '2014-02-20', 1)""",
-                (existing_sid, scid),
-            )
-            sconn.execute(
-                "INSERT INTO health_profiles(student_id, allergies, updated_at) VALUES (?, 'Arı sokması', '2026-05-01T10:00')",
-                (existing_sid,),
-            )
-            sconn.commit()
+        with contextlib.closing(sqlite3.connect(src_db)) as sconn:
+            with sconn:
+                sconn.execute("DELETE FROM visits")
+                sconn.execute("DELETE FROM students")
+                sconn.execute("INSERT OR IGNORE INTO classes(name) VALUES ('6-B')")
+                scid = sconn.execute("SELECT id FROM classes WHERE name='6-B'").fetchone()[0]
+                sconn.execute(
+                    """INSERT INTO students(id, class_id, person_type, student_no, full_name, sex, birth_date, has_disability)
+                       VALUES (?, ?, 'Öğrenci', '999', 'Aktarılan Farklı Öğrenci', 'E', '2014-02-20', 1)""",
+                    (existing_sid, scid),
+                )
+                sconn.execute(
+                    "INSERT INTO health_profiles(student_id, allergies, updated_at) VALUES (?, 'Arı sokması', '2026-05-01T10:00')",
+                    (existing_sid,),
+                )
 
         app._ACTIVE_YEAR_CACHE.clear()
         cnt = app.transfer_students_from_year(src_year_id, [existing_sid])
@@ -298,7 +299,7 @@ class TestPhase1Integrity(unittest.TestCase):
         with app.connect_master_db() as mconn:
             prom_folder = mconn.execute("SELECT folder_name FROM academic_years WHERE id=?", (prom_id,)).fetchone()[0]
         prom_db = self.tmp_p / prom_folder / "revir_defteri.db"
-        with sqlite3.connect(prom_db) as pconn:
+        with contextlib.closing(sqlite3.connect(prom_db)) as pconn:
             res_rows = pconn.execute("SELECT full_name, class_name FROM dorm_residents").fetchall()
             self.assertEqual(res_rows, [("Alt Sınıf Yatılı", "10-A")])
             self.assertEqual(pconn.execute("SELECT COUNT(*) FROM dorm_med_schedules").fetchone()[0], 1)
@@ -310,7 +311,7 @@ class TestPhase1Integrity(unittest.TestCase):
         with app.connect_master_db() as mconn:
             fresh_folder = mconn.execute("SELECT folder_name FROM academic_years WHERE id=?", (fresh_id,)).fetchone()[0]
         fresh_db = self.tmp_p / fresh_folder / "revir_defteri.db"
-        with sqlite3.connect(fresh_db) as fconn:
+        with contextlib.closing(sqlite3.connect(fresh_db)) as fconn:
             self.assertEqual(fconn.execute("SELECT COUNT(*) FROM dorm_residents").fetchone()[0], 0)
             self.assertEqual(fconn.execute("SELECT COUNT(*) FROM dorm_med_schedules").fetchone()[0], 0)
             self.assertEqual(fconn.execute("SELECT COUNT(*) FROM dorm_food_samples").fetchone()[0], 0)
