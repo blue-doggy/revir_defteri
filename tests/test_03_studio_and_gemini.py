@@ -616,7 +616,7 @@ class TestGeminiAssistant(unittest.TestCase):
                 {"action": "render"},
             )
             self.assertTrue(out_gm_sync["floating_chat_enabled"])
-            self.assertEqual(out_gm_sync["floating_chat_title"], "Gemini Klinik Asistan")
+            self.assertEqual(out_gm_sync["floating_chat_title"], "Klinik Asistan")
             self.assertIn("gemini-2.5-flash", out_gm_sync["floating_chat_label"])
 
             tb_gm_html = persantil._build_topbar_html("📊 Genel Bakış", None, False, True, "gemini-2.5-flash", has_ai_key=True)
@@ -645,7 +645,7 @@ class TestGeminiAssistant(unittest.TestCase):
             self.assertIn("cfg_gemini_api_key_inp", out_gm_ui["main_html"])
             self.assertIn("btn_save_gemini_cfg", out_gm_ui["main_html"])
             self.assertIn("__revirOpenChatBubble", out_gm_ui["main_html"])
-            self.assertIn("Gemini Sohbet Penceresini Şimdi Aç", out_gm_ui["main_html"])
+            self.assertIn("Klinik Asistan Penceresini Şimdi Aç", out_gm_ui["main_html"])
 
 
 if __name__ == "__main__":

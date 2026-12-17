@@ -143,7 +143,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.70.1"
+_DEFAULT_APP_VERSION = "1.70.2"
 
 CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
 
@@ -15363,15 +15363,15 @@ def _handle_floating_gemini_export_msg(payload: dict[str, Any]) -> dict[str, Any
 	today_slug = date.today().isoformat()
 	active_pid = ui.session_state.get("active_person_id")
 	active_p = get_person_by_id(active_pid) if active_pid else None
-	sub = f"Aktif Kişi: {active_p['full_name']} ({active_p['class_name']})" if active_p else "Gemini Klinik Asistan Çıktısı"
+	sub = f"Aktif Kişi: {active_p['full_name']} ({active_p['class_name']})" if active_p else "Klinik Asistan Çıktısı"
 	try:
 		if fmt in ("xlsx", "excel"):
-			data = build_ai_custom_report_excel("Gemini Klinik Asistan Raporu", raw_markdown=txt)
-			fname = f"gemini_klinik_rapor_{today_slug}.xlsx"
+			data = build_ai_custom_report_excel("Klinik Asistan Raporu", raw_markdown=txt)
+			fname = f"klinik_asistan_rapor_{today_slug}.xlsx"
 			mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 		else:
-			data = build_ai_custom_report_docx("GEMINI KLİNİK ASİSTAN RAPORU", subtitle=sub, raw_markdown=txt)
-			fname = f"gemini_klinik_rapor_{today_slug}.docx"
+			data = build_ai_custom_report_docx("KLİNİK ASİSTAN RAPORU", subtitle=sub, raw_markdown=txt)
+			fname = f"klinik_asistan_rapor_{today_slug}.docx"
 			mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 		tok = ui.register_download(data, fname, mime)
 		return {"ok": True, "token": tok, "file_name": fname}
@@ -16205,7 +16205,7 @@ def _sync_floating_chat_ui(cur_page: str = "") -> None:
 	cfg = get_app_settings()
 	is_on, _, model = _get_active_gemini_config()
 	float_on = is_on and (str(cfg.get("gemini_floating_chat", "1")).strip() != "0")
-	chat_title = "Gemini Klinik Asistan"
+	chat_title = "Klinik Asistan"
 	active_pid = ui.session_state.get("active_person_id")
 	active_p = get_person_by_id(active_pid) if active_pid else None
 	if active_p:
@@ -16621,7 +16621,7 @@ def render_gemini_ai_settings_panel(current_cfg: dict[str, str]) -> None:
 		t_c1, t_c2 = ui.columns(2)
 		with t_c1:
 			en_val = ui.toggle(
-				"🤖 Gemini Klinik Yapay Zekâ Asistanını Etkinleştir",
+				"🤖 Klinik Asistanı Etkinleştir",
 				value=cur_enabled,
 				key="cfg_gemini_enabled_toggle",
 				on_change=_on_quick_toggle_change,
@@ -16692,7 +16692,7 @@ def render_gemini_ai_settings_panel(current_cfg: dict[str, str]) -> None:
 		if cur_key and en_val and float_val:
 			ui.markdown(
 				"""<div style="margin-top:8px;">
-					<button type="button" class="revir-btn revir-btn-primary revir-w-full" onclick="event.stopPropagation();if(window.__revirOpenChatBubble)window.__revirOpenChatBubble();">💬 Gemini Sohbet Penceresini Şimdi Aç (Ctrl+J)</button>
+					<button type="button" class="revir-btn revir-btn-primary revir-w-full" onclick="event.stopPropagation();if(window.__revirOpenChatBubble)window.__revirOpenChatBubble();">💬 Klinik Asistan Penceresini Şimdi Aç (Ctrl+J)</button>
 				</div>""",
 				unsafe_allow_html=True,
 			)
@@ -36111,7 +36111,7 @@ def render_settings() -> None:
 	# Üst Sistem Sağlık & Durum Panosu
 	active_ay = get_active_academic_year()
 	ai_on_cfg, ai_key_cfg, ai_model_cfg = _get_active_gemini_config()
-	ai_card_hdr = "🤖 Gemini Klinik AI"
+	ai_card_hdr = "🤖 Klinik Asistan"
 	ai_model_disp = ai_model_cfg
 	auto_bkps = list_auto_backups()
 	last_bkp_txt = auto_bkps[0]["modified_at"] if auto_bkps else "Henüz yok"
@@ -37956,7 +37956,7 @@ def _handle_cmd_search(query: str) -> list[dict[str, Any]]:
 	if _cmd_ai_on:
 		quick_cmds.extend([
 			{"group": "⚡ Hızlı İşlemler", "kind": "smart_doc_import", "value": "", "icon": "🤖", "title": "Belge Oku & Öğrenciye Otomatik İşle (Gemini)", "subtitle": "Sağlık raporu, tahlil, reçete veya ÇÖZGER belgesini okuyup öğrenci dosyasına işle", "tag": "AI"},
-			{"group": "⚡ Hızlı İşlemler", "kind": "open_chat", "value": "", "icon": "🤖", "title": "Gemini Klinik Asistanı Aç", "subtitle": "Soru sor, sınıf/etkinlik oluştur, Word/Excel ürettir veya tahlil/evrak yükle (Ctrl/⌘J)", "tag": "AI"},
+			{"group": "⚡ Hızlı İşlemler", "kind": "open_chat", "value": "", "icon": "🤖", "title": "Klinik Asistanı Aç", "subtitle": "Soru sor, sınıf/etkinlik oluştur, Word/Excel ürettir veya tahlil/evrak yükle (Ctrl/⌘J)", "tag": "AI"},
 		])
 	for cmd in quick_cmds:
 		if not q or q in _tr_fold(cmd["title"]) or q in _tr_fold(cmd["subtitle"]) or q in _tr_fold(cmd["tag"]):

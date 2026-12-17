@@ -471,7 +471,8 @@ class TestPersantilDeepCRUDAndExports(unittest.TestCase):
         self.assertIn("Katı KVKK PDF Modu", set_html)
 
         with mock.patch.object(persantil, "_get_active_gemini_config", return_value=(True, "k", "m")):
-            cmds = persantil._handle_cmd_search("Gemini Klinik")
+            cmds = persantil._handle_cmd_search("Klinik Asistan")
+        self.assertTrue(any(c["kind"] == "open_chat" for c in cmds))
         self.assertTrue(all("Sesli" not in c["subtitle"] for c in cmds))
 
         for pg in ("📅 Takvim & Planlama", "🖨️ Raporlar", "📏 Ölçüm ve Gelişim", "💓 Vital Takip", "📋 Sağlık Profili ve Bakım Planı", "👫 Yetişkinler"):

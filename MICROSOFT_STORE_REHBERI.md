@@ -48,7 +48,7 @@ Okul Revir Defteri ve Sağlık Takip Sistemi; okul hemşireleri ve sağlık pers
 • Pediatrik Diyabet & İnsülin Karar Destek Kokpiti (Hekim reçeteli İKO/İDF, Aktif İnsülin IOB ve Glisemik Trend TIR analizi)
 • Yemekhane Karbonhidrat/Alerjen Planlayıcı ve Okul Yurdu Müşahede/İzolasyon Modülü
 • Resmi MEB Antetli Word (.docx), Excel (.xlsx) ve Yazdırılabilir Rapor Stüdyosu
-• KVKK Uyumlu Yerel Veri Mimarisi ve İsteğe Bağlı Google Gemini AI Klinik Asistan Desteği
+• KVKK Uyumlu Yerel Veri Mimarisi ve İsteğe Bağlı Klinik Asistan (AI) Desteği
 
 ⚕️ Tıbbi Sorumluluk Beyanı: Bu yazılım tıbbi tanı veya tedavi cihazı değildir; hekim muayenesinin veya reçetesinin yerine geçmez. Yalnızca okul sağlığı personeline yönelik kayıt tutma ve karar destek aracıdır.
 ```

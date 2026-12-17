@@ -969,7 +969,7 @@ class _AppSession:
 		self.last_html_payload: dict[str, Any] = {}
 		self.box_layout_enabled: bool = True
 		self.floating_chat_enabled: bool = False
-		self.floating_chat_title: str = "Gemini Klinik Asistan"
+		self.floating_chat_title: str = "Klinik Asistan"
 		self.floating_chat_label: str = "KVKK Korumalı"
 		self.floating_chat_chips: list[dict[str, str]] | None = None
 		self.floating_chat_handler: Callable | None = None
@@ -3109,7 +3109,7 @@ def configure_floating_chat(
 	ctx.session.floating_chat_enabled = bool(enabled)
 	ctx.session.floating_chat_label = str(label or "KVKK Korumalı")
 	if title is not None:
-		ctx.session.floating_chat_title = str(title or "Gemini Klinik Asistan")
+		ctx.session.floating_chat_title = str(title or "Klinik Asistan")
 	if chips is not None:
 		ctx.session.floating_chat_chips = list(chips)
 	if handler is not None:
@@ -5499,8 +5499,8 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 </div>
 <div id="revir-wtray-drag-chip"></div>
 
-<!-- Yüzen Gemini Sohbet Butonu ve Konuşma Balonu -->
-<button id="revir-fab-btn" type="button" title="Gemini Klinik Asistan ile Konuş (Ctrl/⌘J / Alt+A)" aria-label="Gemini Klinik Asistan" onclick="window.__revirToggleChatBubble()">
+<!-- Yüzen Klinik Asistan Sohbet Butonu ve Konuşma Balonu -->
+<button id="revir-fab-btn" type="button" title="Klinik Asistan ile Konuş (Ctrl/⌘J / Alt+A)" aria-label="Klinik Asistan" onclick="window.__revirToggleChatBubble()">
 	<svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
 		<path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4L12 2Z" fill="currentColor"/>
 		<circle cx="19" cy="5" r="1.4" fill="currentColor" opacity="0.85"/>
@@ -5517,7 +5517,7 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 				</svg>
 			</div>
 			<div class="revir-chat-title-wrap">
-				<div id="revir-chat-title" class="revir-chat-title">Gemini Klinik Asistan</div>
+				<div id="revir-chat-title" class="revir-chat-title">Klinik Asistan</div>
 				<div id="revir-chat-sub" class="revir-chat-sub">🛡️ KVKK Korumalı · Akıllı Asistan &amp; Dosya Destekli</div>
 			</div>
 		</div>
@@ -5537,7 +5537,7 @@ body.revir-layout-edit #revir-widget-tray.open { display: flex; animation: revir
 	</div>
 	<div id="revir-chat-messages" class="revir-chat-msgs">
 		<div class="revir-cmsg revir-cmsg-ai">
-			<p>Merhaba! Ben <strong id="revir-chat-welcome-name">Gemini Klinik Asistan</strong>. 🩺</p>
+			<p>Merhaba! Ben <strong id="revir-chat-welcome-name">Klinik Asistan</strong>. 🩺</p>
 			<p>Bana yazılı soru sorabilir, <strong>📎 dosya / PDF</strong> ekleyebilir veya <em>"Bu öğrencinin raporunu Word yap"</em> / <em>"Ekli PDF'den sınıfları ve öğrencileri oluştur"</em> diyerek işlem başlatabilirsiniz.</p>
 		</div>
 	</div>

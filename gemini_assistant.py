@@ -1,5 +1,5 @@
 """
-Revir Defteri - KVKK Korumalı Gemini Klinik Yapay Zekâ Asistanı (gemini_assistant.py)
+Revir Defteri - KVKK Korumalı Klinik Asistan (gemini_assistant.py)
 
 Özellikler:
 - Sıfır Kişisel Veri Sızıntısı: İsim, okul no, telefon, T.C. kimlik ve adres bilgileri
@@ -1448,7 +1448,7 @@ def chat_with_gemini_assistant(
 	today_iso = datetime.now().strftime("%Y-%m-%d")
 	weekday_tr = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"][datetime.now().weekday()]
 	sys_inst = (
-		f"Sen 'Revir Defteri' masaüstü okul sağlığı yazılımının içinde yer alan KVKK korumalı 'Gemini Klinik Asistan'sın. (Bugünün Tarihi: {today_iso} {weekday_tr})\n"
+		f"Sen 'Revir Defteri' masaüstü okul sağlığı yazılımının içinde yer alan KVKK korumalı 'Klinik Asistan'sın. (Bugünün Tarihi: {today_iso} {weekday_tr})\n"
 		"Okul revir hemşiresine pediatrik triyaj, büyüme-gelişme (WHO persantil/Z-skoru), NANDA bakım planları, "
 		"engellilik/özel gereksinim uyarlamaları, ilaç etkileşimleri, tahlil/evrak yorumlama, okul sağlığı yönetimi ve okul/revir takvimi planlama konularında hızlı, doğru, Türkçe ve öz yanıtlar verirsin.\n\n"
 		"ÖNEMLİ YETENEK — GERÇEK WORD (.docx) VE EXCEL (.xlsx) RAPOR OLUŞTURMA & TAKVİM/SINIF İŞLEMLERİ:\n"
