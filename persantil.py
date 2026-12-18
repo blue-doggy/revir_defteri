@@ -143,7 +143,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.70.2"
+_DEFAULT_APP_VERSION = "1.71.0"
 
 CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
 
@@ -3426,7 +3426,7 @@ def perform_factory_reset() -> tuple[bool, str]:
 
 		if EVRAKLAR_DIR.exists():
 			for ef in EVRAKLAR_DIR.iterdir():
-				if ef.is_file() and not ef.name.startswith("."):
+				if ef.is_file() and not dstudio.is_ignored_depot_filename(ef.name):
 					try:
 						ef.unlink(missing_ok=True)
 					except Exception:
@@ -3928,7 +3928,7 @@ def build_full_system_backup_zip_bytes() -> tuple[bytes, str]:
 						zf.write(y_jf, arcname=f"egitim_yillari/{y_dir.name}/kisi_verileri/{y_jf.name}")
 		if EVRAKLAR_DIR.exists():
 			for ef in sorted(EVRAKLAR_DIR.iterdir()):
-				if ef.is_file() and not ef.name.startswith("."):
+				if ef.is_file() and not dstudio.is_ignored_depot_filename(ef.name):
 					zf.write(ef, arcname=f"revir_evraklari/{ef.name}")
 		cert_file = APP_DIR / "meb_sertifikasi.cer"
 		if cert_file.exists() and cert_file.is_file():
@@ -12597,7 +12597,7 @@ def _render_dossier_tab_overview(person: sqlite3.Row, person_id: int, hp: sqlite
 					p_no_s = str(person["student_no"] or "").strip()
 					if EVRAKLAR_DIR.exists():
 						for f_dep in sorted(EVRAKLAR_DIR.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True)[:40]:
-							if not f_dep.is_file() or f_dep.name.startswith("."):
+							if not f_dep.is_file() or dstudio.is_ignored_depot_filename(f_dep.name):
 								continue
 							fn_fold = dstudio.tr_fold(f_dep.name)
 							if (p_nm_fold and len(p_nm_fold) >= 5 and p_nm_fold in fn_fold) or (p_no_s and len(p_no_s) >= 2 and p_no_s in f_dep.name):
@@ -34786,7 +34786,7 @@ def open_document_preview_dialog(file_path: Path) -> None:
 	stat = file_path.stat()
 	f_size_str = format_file_size(stat.st_size)
 	f_date_str = datetime.fromtimestamp(stat.st_mtime).strftime("%d.%m.%Y %H:%M")
-	is_editable_doc = ext in (".pdf", ".docx", ".xlsx", ".txt", ".csv", ".png", ".jpg", ".jpeg", ".webp")
+	is_editable_doc = ext in (".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".txt", ".csv", ".png", ".jpg", ".jpeg", ".webp")
 	is_gai_on, gai_key, gai_model = _get_active_gemini_config()
 	prev_h8 = sha256(file_path.name.encode()).hexdigest()[:8]
 	mime_t = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
@@ -34794,11 +34794,11 @@ def open_document_preview_dialog(file_path: Path) -> None:
 	ui.markdown(f"#### 📄 {file_path.name}")
 	ui.caption(f"📏 Boyut: **{f_size_str}** · 🕒 Tarih: **{f_date_str}** · 🏷️ Tür: **{ext.upper().strip('.')}**")
 
-	has_gai_doc = bool(is_gai_on and ext in (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".txt", ".csv", ".docx", ".xlsx"))
+	has_gai_doc = bool(is_gai_on and ext in (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".txt", ".csv", ".docx", ".xlsx", ".pptx"))
 	sum_clicked = False
 	doc_sum_key = f"gai_doc_sum_{file_path.name}"
 
-	btn_specs_count = (1 if is_editable_doc else 0) + 3 + (2 if has_gai_doc else 0)
+	btn_specs_count = (1 if is_editable_doc else 0) + 4 + (2 if has_gai_doc else 0)
 	act_cols = ui.columns(btn_specs_count, class_name="revir-doc-prev-actions")
 	c_idx = 0
 	if is_editable_doc:
@@ -34807,6 +34807,20 @@ def open_document_preview_dialog(file_path: Path) -> None:
 			if ui.button(ed_lbl, type="primary", use_container_width=True, key=f"prev_open_studio_{prev_h8}"):
 				open_document_studio_dialog(file_path)
 		c_idx += 1
+	with act_cols[c_idx]:
+		office_btn_lbl = dstudio.get_office_app_button_label(ext)
+		if ui.button(office_btn_lbl, type="secondary", use_container_width=True, key=f"prev_open_sys_{prev_h8}", help="Bilgisayarda kurulu varsayılan Office / masaüstü uygulamasında aç ve kaydettiğinizde otomatik senkronize et"):
+			res_sys = dstudio.open_evrak_in_system_app(
+				EVRAKLAR_DIR,
+				file_path.name,
+				cover_callback=lambda p: get_or_create_document_cover(p, force=True),
+			)
+			if res_sys.get("ok"):
+				ui.session_state[f"prev_sys_flash_{prev_h8}"] = f"💻 `{file_path.name}` masaüstü uygulamasında açıldı. Kaydettiğinizde (`Ctrl+S`) önizleme otomatik yenilenir."
+			else:
+				ui.session_state[f"prev_sys_err_{prev_h8}"] = str(res_sys.get("error") or "Açılamadı.")
+			ui.rerun()
+	c_idx += 1
 	with act_cols[c_idx]:
 		ui.download_button(
 			"📥 İndir",
@@ -34831,6 +34845,7 @@ def open_document_preview_dialog(file_path: Path) -> None:
 							ui.error("Bu isimde bir dosya zaten var!")
 						else:
 							_cleanup_document_cover_files(file_path)
+							dstudio.rename_document_versions(file_path, new_target, EVRAKLAR_DIR)
 							file_path.rename(new_target)
 							get_or_create_document_cover(new_target, force=True)
 							ui.close_dialog()
@@ -34844,6 +34859,7 @@ def open_document_preview_dialog(file_path: Path) -> None:
 			if ui.button("Evet, Sil", type="secondary", key=f"prev_del_yes_{prev_h8}", use_container_width=True):
 				try:
 					_cleanup_document_cover_files(file_path)
+					dstudio.cleanup_document_versions(file_path, EVRAKLAR_DIR)
 					file_path.unlink(missing_ok=True)
 					ui.close_dialog()
 					ui.success("Dosya silindi.")
@@ -34858,6 +34874,13 @@ def open_document_preview_dialog(file_path: Path) -> None:
 		with act_cols[c_idx]:
 			if ui.button("👤 Öğrenciye İşle", type="secondary", key=f"btn_gai_doc_imp_{file_path.name}", use_container_width=True):
 				open_smart_document_importer_dialog(initial_file_path=file_path)
+
+	prev_sys_msg = ui.session_state.pop(f"prev_sys_flash_{prev_h8}", None)
+	if prev_sys_msg:
+		ui.success(prev_sys_msg)
+	prev_sys_err = ui.session_state.pop(f"prev_sys_err_{prev_h8}", None)
+	if prev_sys_err:
+		ui.error(prev_sys_err)
 
 	ui.divider()
 	if has_gai_doc:
@@ -34905,6 +34928,23 @@ def open_document_preview_dialog(file_path: Path) -> None:
 						ext_txt = "\n".join(parts_xl)[:12000]
 				except Exception:
 					ext_txt = ""
+			elif ext == ".pptx":
+				try:
+					prs_m = dstudio.load_pptx_presentation_model(file_path)
+					parts_pp: list[str] = []
+					for si, sl in enumerate((prs_m.get("slides") or [])[:25], start=1):
+						parts_pp.append(f"[Slayt {si}]")
+						for el in (sl.get("elements") or []):
+							if el.get("text"):
+								parts_pp.append(str(el["text"]))
+							elif el.get("rows"):
+								for r in el["rows"]:
+									parts_pp.append(" | ".join(str(c) for c in r))
+						if sl.get("notes"):
+							parts_pp.append(f"Not: {sl['notes']}")
+					ext_txt = "\n".join(parts_pp)[:12000]
+				except Exception:
+					ext_txt = ""
 			with ui.spinner("Gemini AI belgeyi okuyor ve okul reviri açısından özetliyor..."):
 				ok_d, sum_md, used_m = gai.summarize_document_with_gemini(
 					api_key=gai_key,
@@ -34923,27 +34963,9 @@ def open_document_preview_dialog(file_path: Path) -> None:
 				ui.error(f"Gemini AI hatası: {doc_sum_res.get('text')}")
 
 	if ext == ".pdf":
-		import pymupdf
 		try:
-			doc = pymupdf.open(file_path)
-			num_pages = len(doc)
-			ui.caption(f"📑 Toplam **{num_pages}** sayfa bulundu — gerçek **A4 (210×297 mm)** kâğıt önizlemesi:")
-			max_preview = min(num_pages, 8)
-			sheet_chunks: list[str] = []
-			for p_num in range(max_preview):
-				page = doc[p_num]
-				pix = page.get_pixmap(dpi=120)
-				b64_p = base64.b64encode(pix.tobytes("png")).decode("ascii")
-				sheet_chunks.append(
-					f"<span class='revir-a4-page-badge'>📄 A4 · Sayfa {p_num + 1} / {num_pages}</span>"
-					f"<div class='revir-a4-sheet-img'><img src='data:image/png;base64,{b64_p}' alt='Sayfa {p_num + 1}'/></div>"
-				)
-				del page, pix
-			doc.close()
-			del doc
-			ui.markdown(f"<div class='revir-a4-stage'>{''.join(sheet_chunks)}</div>", unsafe_allow_html=True)
-			if num_pages > max_preview:
-				ui.info(f"ℹ️ Belgenin devamı ({num_pages - max_preview} sayfa daha var) için sağ üstteki **📥 İndir** veya **✍️ PDF Form Doldur** butonunu kullanabilirsiniz.")
+			pdf_viewer_html = dstudio.render_pdf_full_viewer_html(file_path)
+			ui.components.v1.html(pdf_viewer_html, height=680, scrolling=False)
 		except Exception as e:
 			ui.error(f"PDF önizleme hatası: {e}")
 
@@ -34961,7 +34983,7 @@ def open_document_preview_dialog(file_path: Path) -> None:
 		except Exception:
 			ui.image(str(file_path), use_container_width=True)
 
-	elif ext in [".xlsx", ".xls"]:
+	elif ext == ".xlsx":
 		try:
 			import openpyxl
 			wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
@@ -34979,12 +35001,35 @@ def open_document_preview_dialog(file_path: Path) -> None:
 		except Exception as e:
 			ui.warning(f"Excel önizleme oluşturulamadı: {e}")
 
+	elif ext in (".xls", ".doc", ".ppt"):
+		modern_lbl = {".xls": ".xlsx", ".doc": ".docx", ".ppt": ".pptx"}[ext]
+		ui.info(f"ℹ️ `{file_path.name}` eski Office (`{ext}`) biçimindedir. Tam özellikli Şerit Menü editöründe açmak için aşağıdan tek tıkla modern `{modern_lbl}` formatına dönüştürebilir veya üstteki **{dstudio.get_office_app_button_label(ext)}** butonunu kullanabilirsiniz.")
+		if ui.button(f"✨ Modern `{modern_lbl}` Formatına Dönüştür ve Stüdyoda Aç", type="primary", use_container_width=True, key=f"prev_conv_leg_{prev_h8}"):
+			ok_c, new_p, msg_c = dstudio.convert_legacy_office_to_modern(file_path, EVRAKLAR_DIR, dstudio._unique_target_path)
+			if ok_c and new_p is not None and new_p.exists():
+				get_or_create_document_cover(new_p, force=True)
+				open_document_studio_dialog(new_p)
+			else:
+				ui.warning(msg_c)
+		if ext == ".xls":
+			hdrs_l, rows_l = dstudio.try_extract_legacy_xls_preview_rows(file_path, max_rows=80)
+			if hdrs_l:
+				df_leg = pd.DataFrame(rows_l, columns=[h or f"Sütun {i+1}" for i, h in enumerate(hdrs_l)])
+				ui.components.v1.html(dstudio.render_xlsx_a4_html(file_path, "Tablo", df_override=df_leg, landscape=True), height=560, scrolling=True)
+
 	elif ext == ".docx":
 		try:
 			a4_docx_html = dstudio.render_docx_a4_html(file_path)
 			ui.components.v1.html(a4_docx_html, height=660, scrolling=True)
 		except Exception as e:
 			ui.warning(f"Word A4 önizlemesi okunamadı: {e}")
+
+	elif ext == ".pptx":
+		try:
+			pptx_prev_html = dstudio.render_pptx_multislide_preview_html(file_path)
+			ui.components.v1.html(pptx_prev_html, height=660, scrolling=True)
+		except Exception as e:
+			ui.warning(f"PowerPoint çoklu slayt önizlemesi okunamadı: {e}")
 
 	elif ext in [".txt", ".csv"]:
 		try:
@@ -35048,14 +35093,14 @@ def render_documents_depot() -> None:
 
 	with head_c:
 		ui.markdown("## 📁 Revir Evrak & Dosya Deposu")
-		ui.caption("Word (.docx), Excel (.xlsx) dosyalarını doğrudan düzenleyin, PDF formlardaki yazılabilir alanları tarayıp doldurun, resmi evrakları güvenle depolayın ve indirin.")
+		ui.caption("Word (.docx), Excel (.xlsx), PowerPoint (.pptx) dosyalarını doğrudan düzenleyin, PDF belgelerde metin/form/imza yönetin veya masaüstü Microsoft Office ile canlı senkronize çalışın.")
 	with btn_c1:
-		with ui.popover("➕ Yeni Belge", use_container_width=True, help="Depoda sıfırdan Word veya Excel belgesi oluştur"):
+		with ui.popover("➕ Yeni Belge", use_container_width=True, help="Depoda sıfırdan Word, Excel veya PowerPoint belgesi oluştur"):
 			ui.markdown("##### 📄 Yeni Ofis Belgesi Oluştur")
-			new_doc_kind = ui.selectbox("Belge Türü", ["Word Belgesi (.docx)", "Excel Tablosu (.xlsx)"], key="depot_new_doc_kind")
+			new_doc_kind = ui.selectbox("Belge Türü", ["Word Belgesi (.docx)", "Excel Tablosu (.xlsx)", "PowerPoint Sunumu (.pptx)"], key="depot_new_doc_kind")
 			new_doc_title = ui.text_input("Belge Adı / Başlığı", placeholder="Örn: Revir Olay Tutanağı", key="depot_new_doc_title")
 			if ui.button("✨ Oluştur & Düzenleyicide Aç", type="primary", use_container_width=True, key="depot_btn_create_new_doc"):
-				kind_code = "xlsx" if "Excel" in new_doc_kind else "docx"
+				kind_code = "pptx" if "PowerPoint" in new_doc_kind else ("xlsx" if "Excel" in new_doc_kind else "docx")
 				created_p = dstudio.create_new_office_document_in_depot(EVRAKLAR_DIR, kind_code, new_doc_title.strip() or "Yeni_Revir_Belgesi", get_app_settings())
 				get_or_create_document_cover(created_p, force=True)
 				open_document_studio_dialog(created_p)
@@ -35122,7 +35167,7 @@ def render_documents_depot() -> None:
 		label_visibility="collapsed",
 	)
 
-	all_files = [f for f in EVRAKLAR_DIR.iterdir() if f.is_file() and not f.name.startswith(".")]
+	all_files = [f for f in EVRAKLAR_DIR.iterdir() if f.is_file() and not dstudio.is_ignored_depot_filename(f.name)]
 	files_data = []
 	for f in all_files:
 		ext = f.suffix.lower()
@@ -35241,7 +35286,7 @@ def render_documents_depot() -> None:
 						ext_label = item['ext'].upper().strip('.')
 						ui.caption(f"🏷️ `{ext_label}` · 📏 {format_file_size(item['size'])} · 🕒 {item['mtime_dt'].strftime('%d.%m.%Y %H:%M')}")
 					with col_actions:
-						can_edit_doc = item["ext"] in (".pdf", ".docx", ".xlsx", ".txt", ".csv", ".png", ".jpg", ".jpeg", ".webp")
+						can_edit_doc = item["ext"] in (".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".txt", ".csv", ".png", ".jpg", ".jpeg", ".webp")
 						row_cls_l = "revir-doc-action-row" if can_edit_doc else "revir-doc-action-row is-4"
 						if can_edit_doc:
 							la0, la1, la2, la3, la4 = ui.columns([1, 1, 1, 1, 1], class_name=row_cls_l)
@@ -35270,6 +35315,7 @@ def render_documents_depot() -> None:
 												ui.error("Bu isimde bir dosya zaten var!")
 											else:
 												_cleanup_document_cover_files(item["path"])
+												dstudio.rename_document_versions(item["path"], new_target, EVRAKLAR_DIR)
 												item["path"].rename(new_target)
 												get_or_create_document_cover(new_target, force=True)
 												ui.success("Dosya adı güncellendi.")
@@ -35281,6 +35327,7 @@ def render_documents_depot() -> None:
 								if ui.button("Evet, Sil", type="secondary", key=f"btn_del_list_{item_hash}", use_container_width=True):
 									try:
 										_cleanup_document_cover_files(item["path"])
+										dstudio.cleanup_document_versions(item["path"], EVRAKLAR_DIR)
 										item["path"].unlink()
 										ui.success("Dosya silindi.")
 										ui.rerun()
@@ -35329,7 +35376,7 @@ def render_documents_depot() -> None:
 							ui.markdown(f"<div style='font-weight:700; font-size:13.5px; margin-top:8px; word-break:break-all;' title='{html.escape(item['name'])}'>{html.escape(short_name)}</div>", unsafe_allow_html=True)
 							ui.caption(f"📏 {format_file_size(item['size'])} · 🕒 {item['mtime_dt'].strftime('%d.%m.%Y %H:%M')}")
 
-							can_edit_card = item["ext"] in (".pdf", ".docx", ".xlsx", ".txt", ".csv", ".png", ".jpg", ".jpeg", ".webp")
+							can_edit_card = item["ext"] in (".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".txt", ".csv", ".png", ".jpg", ".jpeg", ".webp")
 							row_cls_c = "revir-doc-action-row" if can_edit_card else "revir-doc-action-row is-4"
 							if can_edit_card:
 								act_c_ed, act_col0, act_col1, act_col2, act_col3 = ui.columns([1, 1, 1, 1, 1], class_name=row_cls_c)
@@ -35367,6 +35414,7 @@ def render_documents_depot() -> None:
 													ui.error("Bu isimde bir dosya zaten var!")
 												else:
 													_cleanup_document_cover_files(item["path"])
+													dstudio.rename_document_versions(item["path"], new_target, EVRAKLAR_DIR)
 													item["path"].rename(new_target)
 													get_or_create_document_cover(new_target, force=True)
 													ui.success("Dosya adı güncellendi.")
@@ -35378,6 +35426,7 @@ def render_documents_depot() -> None:
 									if ui.button("Evet, Sil", type="secondary", key=f"btn_confirm_del_{item_hash}", use_container_width=True):
 										try:
 											_cleanup_document_cover_files(item["path"])
+											dstudio.cleanup_document_versions(item["path"], EVRAKLAR_DIR)
 											item["path"].unlink()
 											ui.success("Dosya silindi.")
 											ui.rerun()
@@ -37379,7 +37428,7 @@ def render_settings() -> None:
 				curr_db = get_current_db_path()
 				curr_pdir = get_current_person_data_dir()
 				pfile_count = len(list(curr_pdir.glob("kisi_*.json"))) if curr_pdir.exists() else 0
-				evrak_count = len([f for f in EVRAKLAR_DIR.iterdir() if f.is_file() and not f.name.startswith(".")]) if EVRAKLAR_DIR.exists() else 0
+				evrak_count = len([f for f in EVRAKLAR_DIR.iterdir() if f.is_file() and not dstudio.is_ignored_depot_filename(f.name)]) if EVRAKLAR_DIR.exists() else 0
 				ui.info(f"📌 **Aktif Yıl:** `{active_ay['name']}` · **Veritabanı:** `{curr_db.name}` · **Kişi Dosyaları:** `{pfile_count}` · **Evraklar:** `{evrak_count}`")
 
 				with ui.container(border=True):

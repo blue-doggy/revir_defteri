@@ -35,7 +35,7 @@ def _ensure_standard_streams() -> None:
 
 _ensure_standard_streams()
 
-_DEFAULT_APP_VERSION = "1.70.2"
+_DEFAULT_APP_VERSION = "1.71.0"
 
 
 def _load_app_version() -> str:
@@ -288,11 +288,55 @@ def release_single_instance_lock() -> None:
 
 class _RevirDesktopBridge:
 	"""pywebview penceresi ile Python yerel dosya sistemi arasında güvenli köprü."""
-	def __init__(self, server, window_holder: dict, taskbar_toolbar=None) -> None:
+	def __init__(self, server, window_holder: dict, taskbar_toolbar=None, evrak_dir: Path | None = None) -> None:
 		self._server = server
 		self._window_holder = window_holder
 		self._taskbar_toolbar = taskbar_toolbar
+		self._evrak_dir = evrak_dir
 		self._saved_download_paths: set[str] = set()
+
+	def _resolve_evrak_dir(self) -> Path:
+		if self._evrak_dir is not None:
+			return Path(self._evrak_dir).resolve()
+		try:
+			import persantil
+			return Path(persantil.EVRAKLAR_DIR).resolve()
+		except Exception:
+			return (resolve_runtime_paths()["data_dir"] / "revir_evraklari").resolve()
+
+	def open_evrak_in_system_app(self, filename: str, *, platform_override: str | None = None) -> dict:
+		"""
+		Yalnızca EVRAKLAR_DIR altındaki geçerli evrakları sürüm yedeği alarak varsayılan masaüstü
+		uygulamasında (Microsoft Word, Excel, PowerPoint, Acrobat vb.) açar ve canlı dosya izleyicisini başlatır.
+		"""
+		import office_suite
+		evrak_dir = self._resolve_evrak_dir()
+		cover_cb = None
+		try:
+			import persantil
+			cover_cb = lambda p: persantil.get_or_create_document_cover(p, force=True)
+		except Exception:
+			cover_cb = None
+		mgr = office_suite.get_office_live_sync_manager()
+		mgr.attach_desktop_context(window_holder=self._window_holder, cover_callback=cover_cb)
+		return office_suite.open_evrak_in_system_app(
+			evrak_dir,
+			str(filename or ""),
+			cover_callback=cover_cb,
+			platform_override=platform_override,
+		)
+
+	def get_evrak_live_sync_status(self, filename: str) -> dict:
+		"""İzlenen evrakın yerel Office senkronizasyon ve kilit durumunu döndürür."""
+		import office_suite
+		evrak_dir = self._resolve_evrak_dir()
+		try:
+			target = office_suite.resolve_safe_evrak_path(evrak_dir, str(filename or ""), must_exist=True)
+		except Exception as exc:
+			return {"ok": False, "error": str(exc)}
+		st = office_suite.get_office_live_sync_manager().check_file_once(target)
+		st["ok"] = True
+		return st
 
 	def sync_taskbar_media_state(self, is_playing: bool = False, title: str = "", visible: bool = True) -> dict:
 		""" Görev çubuğu önizleme penceresindeki mini oynatıcı düğmelerini (▶/⏸ ve başlık) günceller. """
@@ -963,6 +1007,11 @@ def launch_desktop_app() -> int:
 				media_player._GLOBAL_MEDIA_SERVER.stop()
 		except Exception:
 			pass
+		try:
+			import office_suite
+			office_suite.get_office_live_sync_manager().stop()
+		except Exception:
+			pass
 		server.stop()
 		release_single_instance_lock()
 
@@ -980,6 +1029,14 @@ def launch_desktop_app() -> int:
 	webview.settings["ALLOW_DOWNLOADS"] = True
 
 	bridge = _RevirDesktopBridge(server, window_holder, taskbar_toolbar=taskbar_toolbar)
+	try:
+		import office_suite
+		office_suite.get_office_live_sync_manager().attach_desktop_context(
+			window_holder=window_holder,
+			cover_callback=lambda p: persantil.get_or_create_document_cover(p, force=True),
+		)
+	except Exception:
+		pass
 	saved_win = _load_window_state(data_dir)
 
 	create_kwargs = dict(

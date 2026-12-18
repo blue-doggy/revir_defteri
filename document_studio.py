@@ -17,7 +17,42 @@ import pandas as pd
 
 import gemini_assistant as gai
 import insulin_diabetes as idm
+import office_suite as osuite
 import revir_ui as ui
+
+from office_suite import (
+	MAX_VERSIONS_PER_DOCUMENT,
+	apply_pdf_inplace_text_edits,
+	apply_pdf_markup_annotation,
+	cleanup_document_versions,
+	convert_legacy_office_to_modern,
+	create_document_version_backup,
+	excel_col_letter,
+	export_pptx_model_to_pdf_bytes,
+	format_bytes_tr,
+	get_office_app_button_label,
+	get_office_live_sync_manager,
+	has_office_lock_file,
+	is_ignored_depot_filename,
+	list_document_versions,
+	load_docx_rich_model,
+	load_pptx_presentation_model,
+	load_xlsx_workbook_model,
+	manipulate_pdf_pages,
+	normalize_excel_formula_for_ooxml,
+	open_evrak_in_system_app,
+	rename_document_versions,
+	render_pdf_full_viewer_html,
+	render_pptx_multislide_preview_html,
+	render_xlsx_sheet_rich_table_html,
+	resolve_safe_evrak_path,
+	restore_document_version,
+	save_pptx_presentation_model,
+	save_rich_html_to_docx,
+	save_xlsx_workbook_model,
+	scan_pdf_existing_text_lines,
+	try_extract_legacy_xls_preview_rows,
+)
 
 # ==============================================================================
 # 1. YARDIMCI ARAÇLAR: TÜRKÇE KARAKTER FOLDING & UNICODE FONT BULUCU
@@ -628,8 +663,34 @@ pre.a4-pre {{ white-space: pre-wrap; font-family: ui-monospace, Menlo, Consolas,
 </html>"""
 
 
-def render_docx_a4_html(file_path: Path, paras_override: list[dict[str, Any]] | None = None, tables_override: list[pd.DataFrame] | None = None, appended_paras: list[str] | None = None) -> str:
-	"""Word (.docx) belgesini gerçek A4 kâğıdı görünümünde HTML'e çevirir."""
+def render_docx_a4_html(
+	file_path: Path,
+	paras_override: list[dict[str, Any]] | None = None,
+	tables_override: list[pd.DataFrame] | None = None,
+	appended_paras: list[str] | None = None,
+) -> str:
+	"""Word (.docx) belgesini run biçimleri, gömülü görseller, üstbilgi/altbilgi ve birleşik hücreli tablolarla gerçek A4 kâğıdı görünümünde HTML'e çevirir."""
+	if paras_override is None and tables_override is None and not appended_paras and file_path.exists():
+		try:
+			rm = load_docx_rich_model(file_path)
+			hf_top = (
+				f"<div style='border-bottom:1px dashed #cbd5e1;padding-bottom:6px;margin-bottom:12px;font-size:9.5pt;color:#64748b;'>"
+				f"{html.escape(str(rm['header_text']))}</div>"
+				if str(rm.get("header_text") or "").strip() else ""
+			)
+			hf_bot = (
+				f"<div style='border-top:1px dashed #cbd5e1;padding-top:6px;margin-top:16px;font-size:9.5pt;color:#64748b;'>"
+				f"{html.escape(str(rm['footer_text']))}</div>"
+				if str(rm.get("footer_text") or "").strip() else ""
+			)
+			return build_a4_html_shell(
+				file_path.name,
+				f"{hf_top}{rm.get('html') or ''}{hf_bot}",
+				landscape=bool(rm.get("landscape")),
+			)
+		except Exception:
+			pass
+
 	if paras_override is None or tables_override is None:
 		paras, tables = _load_docx_structure(file_path)
 	else:
@@ -666,10 +727,29 @@ def render_docx_a4_html(file_path: Path, paras_override: list[dict[str, Any]] | 
 	return build_a4_html_shell(file_path.name, "\n".join(parts), landscape=False)
 
 
-def render_xlsx_a4_html(file_path: Path, sheet_name: str, df_override: pd.DataFrame | None = None, landscape: bool = True) -> str:
-	"""Excel (.xlsx) sayfasını A4 Yatay/Dikey kâğıt önizlemesine çevirir."""
-	df = df_override if df_override is not None else _load_xlsx_sheet_df(file_path, sheet_name)
+def render_xlsx_a4_html(
+	file_path: Path,
+	sheet_name: str,
+	df_override: pd.DataFrame | None = None,
+	landscape: bool = True,
+	sheet_model_override: dict[str, Any] | None = None,
+) -> str:
+	"""Excel (.xlsx) sayfasını birleştirilmiş hücreler, renkler ve kenarlıkları koruyarak A4 Yatay/Dikey kâğıt önizlemesine çevirir."""
 	hdr = f"<h1>{html.escape(file_path.stem)} — {html.escape(sheet_name)}</h1>"
+	if df_override is None:
+		sh_model = sheet_model_override
+		if sh_model is None and file_path.exists():
+			try:
+				wb_model = load_xlsx_workbook_model(file_path)
+				sheets = wb_model.get("sheets") or []
+				sh_model = next((s for s in sheets if s.get("name") == sheet_name), sheets[0] if sheets else None)
+			except Exception:
+				sh_model = None
+		if sh_model is not None:
+			rich_tbl = render_xlsx_sheet_rich_table_html(sh_model, include_grid_headers=True)
+			return build_a4_html_shell(f"{file_path.name} ({sheet_name})", hdr + rich_tbl, landscape=landscape)
+
+	df = df_override if df_override is not None else _load_xlsx_sheet_df(file_path, sheet_name)
 	if df is None or df.empty:
 		body = hdr + "<p style='color:#64748b;'>Sayfa boş.</p>"
 	else:
@@ -706,6 +786,8 @@ def render_pdf_page_preview_png(pdf_path: Path, page_idx: int, page_fields: list
 def save_filled_pdf(src_pdf_path: Path, fields_by_page: dict[int, list[dict[str, Any]]], dest_pdf_path: Path) -> None:
 	import pymupdf
 
+	if dest_pdf_path.exists():
+		create_document_version_backup(dest_pdf_path, reason="save")
 	font_path = find_unicode_ttf_font()
 	raw_bytes = src_pdf_path.read_bytes()
 	doc = pymupdf.open(stream=raw_bytes, filetype="pdf")
@@ -1142,6 +1224,26 @@ def _render_pptx_slide1_snapshot(file_path: Path) -> Any:
 	import zipfile
 	import xml.etree.ElementTree as ET
 
+	try:
+		import pymupdf
+		prs_m = load_pptx_presentation_model(file_path)
+		if prs_m.get("slides"):
+			first_only = dict(prs_m, slides=[prs_m["slides"][0]])
+			pdf_b = export_pptx_model_to_pdf_bytes(first_only, unicode_font_finder=find_unicode_ttf_font)
+			doc_p = pymupdf.open(stream=pdf_b, filetype="pdf")
+			try:
+				if len(doc_p) > 0:
+					pix = doc_p[0].get_pixmap(dpi=96)
+					im_s1 = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+					if im_s1.width >= 800 and im_s1.width > im_s1.height:
+						dr_b = ImageDraw.Draw(im_s1)
+						dr_b.rectangle([(0, 0), (im_s1.width - 1, im_s1.height - 1)], outline="#cbd5e1", width=2)
+						return im_s1
+			finally:
+				doc_p.close()
+	except Exception:
+		pass
+
 	texts: list[str] = []
 	try:
 		with zipfile.ZipFile(file_path) as zf:
@@ -1235,6 +1337,9 @@ def render_document_first_page_snapshot(file_path: Path, output_jpg_path: Path |
 			if parsed:
 				headers = parsed[0]
 				rows = parsed[1:]
+		elif ext == ".xls":
+			headers, rows = try_extract_legacy_xls_preview_rows(file_path)
+			sub = "Eski Excel (.xls) Tablo Önizlemesi"
 		else:
 			import openpyxl
 			wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
@@ -1441,6 +1546,8 @@ def save_image_with_overlays(src_img_path: Path, overlays: list[dict[str, Any]],
 				y_t += int(fs_scaled * 1.25)
 
 	ext = dest_path.suffix.lower()
+	if dest_path.exists():
+		create_document_version_backup(dest_path, reason="save")
 	if ext in (".jpg", ".jpeg"):
 		base.convert("RGB").save(dest_path, format="JPEG", quality=92)
 	elif ext == ".webp":
@@ -1876,6 +1983,8 @@ def _save_docx_structure(
 	from docx.enum.text import WD_ALIGN_PARAGRAPH
 	from docx.shared import Cm, Pt
 
+	if dest_path.exists():
+		create_document_version_backup(dest_path, reason="save")
 	d = docx.Document(src_path)
 	align_enum = {
 		"Sola Hizalı": WD_ALIGN_PARAGRAPH.LEFT,
@@ -2041,6 +2150,8 @@ def _save_xlsx_sheet_df(
 	import openpyxl
 	from openpyxl.styles import Font
 
+	if dest_path.exists():
+		create_document_version_backup(dest_path, reason="save")
 	wb = openpyxl.load_workbook(src_path)
 	try:
 		if new_sheet_title.strip():
@@ -2250,9 +2361,53 @@ def _render_overlay_and_signature_controls(
 			ui.session_state[flash_k] = f"➕ '{m_lbl}' A4 sayfa üzerinde (X:%{m_xp:.0f}, Y:%{m_yp:.0f}) konumuna eklendi."
 			ui.rerun(scope="fragment")
 
-	# 3. PNG İmza Yükleme, Kurum İmza Kütüphanesi ve A4 Sayfaya Damgalama
+	# 3. Canlı Islak İmza Çizim Pedi + PNG İmza Yükleme & Kurum İmza Kütüphanesi
+	wetsig_sync_k = f"{ns}_wetsig_sync"
+	raw_wetsig = ui.text_input("", value="", key=wetsig_sync_k, label_visibility="collapsed")
+	if raw_wetsig.strip():
+		try:
+			ws_ev = json.loads(raw_wetsig)
+			b64_drawn = str(ws_ev.get("b64") or "").strip()
+			if b64_drawn:
+				raw_png_drawn = _b64.b64decode(b64_drawn)
+				clean_drawn = prepare_signature_png_bytes(raw_png_drawn, remove_white_bg=False)
+				lbl_drawn = str(ws_ev.get("label") or "Canlı Islak İmza").strip() or "Canlı Islak İmza"
+				if ws_ev.get("mode") == "save_and_page":
+					save_signature_to_library(evrak_dir, lbl_drawn, clean_drawn, remove_white_bg=False)
+				from PIL import Image as _PImgW
+				im_w = _PImgW.open(io.BytesIO(clean_drawn))
+				asp_w = im_w.height / max(1, im_w.width)
+				im_w.close()
+				sx0 = round(pw * cur_xp / 100.0, 1)
+				sy0 = round(ph * cur_yp / 100.0, 1)
+				sw_pt = round(pw * 0.24, 1)
+				sh_pt = round(max(24.0, min(ph * 0.35, sw_pt * asp_w)), 1)
+				fields.append({
+					"id": f"wetsig_{page_idx}_{len(fields) + 1}_{int(datetime.now().timestamp()) % 10000}",
+					"page": page_idx,
+					"label": f"Islak İmza ({lbl_drawn})",
+					"field_type": "signature",
+					"source": "signature",
+					"widget_name": "",
+					"x0": sx0, "y0": sy0,
+					"x1": round(min(pw - 6.0, sx0 + sw_pt), 1),
+					"y1": round(min(ph - 6.0, sy0 + sh_pt), 1),
+					"value": lbl_drawn,
+					"signature_b64": _b64.b64encode(clean_drawn).decode("ascii"),
+				})
+				ui.session_state[sel_idx_k] = len(fields) - 1
+				ui.session_state[flash_k] = f"✍️ Çizilen canlı ıslak imza ('{lbl_drawn}') A4 sayfasına yerleştirildi!"
+				ui.session_state[wetsig_sync_k] = ""
+				ui.rerun(scope="fragment")
+		except Exception:
+			pass
+		ui.session_state[wetsig_sync_k] = ""
+
 	with ui.container(border=True):
-		ui.markdown(f"##### 🖋️ PNG İmza / Kaşe At &nbsp;<small style='color:var(--status-purple-text);'>(📍 Hedef: X:%{cur_xp:.0f} · Y:%{cur_yp:.0f})</small>", unsafe_allow_html=True)
+		ui.markdown(f"##### 🖋️ Canlı Islak İmza Çiz / PNG İmza & Kaşe At &nbsp;<small style='color:var(--status-purple-text);'>(📍 Hedef: X:%{cur_xp:.0f} · Y:%{cur_yp:.0f})</small>", unsafe_allow_html=True)
+		with ui.expander("✍️ Fare / Kalem ile Canlı Islak İmza Çizim Pedi", expanded=False):
+			ws_mk, ws_sc = osuite.build_wet_signature_pad_widget(widget_id=f"rx_sigpad_{ns}", sync_key=wetsig_sync_k)
+			osuite.emit_office_widget(ui, ws_mk, ws_sc)
 		saved_sigs = list_saved_signatures(evrak_dir)
 		sig_up = ui.file_uploader(
 			"PNG veya Fotoğraf İmza Yükle (.png / .jpg)",
@@ -2319,14 +2474,38 @@ def _render_overlay_and_signature_controls(
 			ui.caption("💡 Yukarıdan bir PNG/JPG imza yükleyin; beyaz arka planı otomatik şeffaf PNG'ye çevrilip istediğiniz noktaya basılır.")
 
 
+def _clear_studio_session_cache_for_file(fhash: str) -> None:
+	"""Belge geri yüklendiğinde veya dış Office'ten yenilendiğinde bellek içi önbellekleri temizler."""
+	prefixes = (
+		f"pdf_studio_fields_{fhash}",
+		f"docx_studio_data_{fhash}",
+		f"docx_rich_model_{fhash}",
+		f"xlsx_studio_df_{fhash}",
+		f"xlsx_studio_ov_{fhash}",
+		f"xlsx_wb_model_{fhash}",
+		f"pptx_studio_model_{fhash}",
+		f"img_studio_ov_{fhash}",
+		f"txt_ed_{fhash}",
+	)
+	for k in list(ui.session_state.keys()):
+		if any(str(k).startswith(px) for px in prefixes):
+			ui.session_state.pop(k, None)
+
+
 def render_document_studio_dialog(file_path: Path, ctx_api: dict[str, Any]) -> None:
 	"""
-	Evrak Deposundaki Word (.docx), Excel (.xlsx), PDF (.pdf), Görsel (.png/.jpg/.webp) veya Metin belgesini
-	canlı A4 görsel tuval, yazı tipi/boyutu ayarları ve şeffaf PNG imza desteğiyle doğrudan düzenler.
+	Evrak Deposundaki Word (.docx), Excel (.xlsx), PowerPoint (.pptx), PDF (.pdf), Görsel (.png/.jpg/.webp) veya Metin belgesini
+	Office Şerit Menü (Ribbon), sürüm geçmişi (.versions/), tam ekran tuval ve yerel Microsoft Office canlı köprüsüyle düzenler.
 	"""
 	if not file_path.exists():
 		ui.error("Dosya bulunamadı.")
 		return
+
+	# Eski formattan (.doc/.xls/.ppt) modern formata dönüştürüldüyse doğrudan yeni dosyayı aynı pencerede aç
+	redir_k = f"studio_redirect_for_{sha256(str(file_path.name).encode('utf-8')).hexdigest()[:10]}"
+	redir_p = ui.session_state.get(redir_k)
+	if isinstance(redir_p, Path) and redir_p.exists():
+		file_path = redir_p
 
 	ext = file_path.suffix.lower()
 	fhash = sha256(str(file_path.name).encode("utf-8")).hexdigest()[:10]
@@ -2336,15 +2515,190 @@ def render_document_studio_dialog(file_path: Path, ctx_api: dict[str, Any]) -> N
 	active_pid = ui.session_state.get("active_person_id")
 	active_person = dict(ctx_api["get_person_by_id"](int(active_pid))) if active_pid else None
 
-	h1, h2 = ui.columns([7.2, 2.8])
-	with h1:
-		ui.markdown(f"#### 🛠️ Belge Düzenleme & A4 İmza Stüdyosu — `{file_path.name}`")
-		act_badge = f" · 📌 Aktif Kişi: **{ctx_api['mask_kvkk_value'](active_person['full_name'], 'name')}** ({active_person.get('class_name', '—')})" if active_person else ""
-		ui.caption(f"🏷️ Tür: **{ext.upper().strip('.')}** · 🏫 Kurum: **{app_cfg.get('school_name', 'Okul Reviri')}**{act_badge}")
-	with h2:
+	flash_k = f"studio_flash_{fhash}"
+	err_k = f"studio_err_{fhash}"
+
+	# Canlı yerel Office dosya izleyici durumu kontrolü
+	sync_mgr = get_office_live_sync_manager()
+	live_status = sync_mgr.check_file_once(file_path)
+	last_seen_sha_k = f"studio_seen_sha_{fhash}"
+	if live_status.get("watching") and live_status.get("sha256"):
+		prev_seen_sha = ui.session_state.get(last_seen_sha_k)
+		if prev_seen_sha and prev_seen_sha != live_status["sha256"]:
+			_clear_studio_session_cache_for_file(fhash)
+			ui.session_state[flash_k] = (
+				f"🔄 Microsoft Office kaydı algılandı ({live_status.get('last_synced_label') or 'şimdi'}) — "
+				f"Belge ve kapak önizlemesi diskten otomatik yenilendi!"
+			)
+		ui.session_state[last_seen_sha_k] = live_status["sha256"]
+
+	versions = list_document_versions(file_path, evrak_dir)
+	stat_now = file_path.stat()
+	size_lbl = format_bytes_tr(stat_now.st_size)
+	mtime_lbl = datetime.fromtimestamp(stat_now.st_mtime).strftime("%d.%m.%Y %H:%M:%S")
+
+	if live_status.get("is_locked"):
+		sync_pill_html = "<span class='revir-office-pill is-locked'>📝 Office'te Açık (~$ Kilit Aktif)</span>"
+	elif live_status.get("watching"):
+		ls_txt = f" · Son Senkron: {live_status['last_synced_label']}" if live_status.get("last_synced_label") else ""
+		sync_pill_html = f"<span class='revir-office-pill is-watching'>🟢 Canlı Senkron Açık{html.escape(ls_txt)}</span>"
+	else:
+		sync_pill_html = "<span class='revir-office-pill'>📁 Yerel Depo · Çevrimdışı</span>"
+
+	ui.markdown(
+		"""<style>
+		.revir-modal-card:has(.revir-office-studio-root) {
+			width: min(97vw, 1660px);
+			max-width: 97vw;
+			min-height: 86dvh;
+			max-height: 95dvh;
+		}
+		.revir-office-studio-hdr {
+			display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+			gap: 8px; padding: 8px 12px; margin-bottom: 8px;
+			background: var(--surface-subtle, #f8fafc);
+			border: 1px solid var(--line, #cbd5e1); border-radius: 10px;
+		}
+		.revir-office-pill {
+			display: inline-flex; align-items: center; gap: 4px;
+			font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+			background: rgba(15,118,110,0.10); color: #0f766e; border: 1px solid rgba(15,118,110,0.28);
+		}
+		.revir-office-pill.is-watching {
+			background: rgba(22,163,74,0.12); color: #15803d; border-color: rgba(22,163,74,0.35);
+		}
+		.revir-office-pill.is-locked {
+			background: rgba(217,119,6,0.14); color: #b45309; border-color: rgba(217,119,6,0.38);
+		}
+		.revir-office-sync-banner {
+			display: none; align-items: center; justify-content: space-between; gap: 10px;
+			padding: 8px 12px; margin-bottom: 8px; border-radius: 8px;
+			background: #ecfdf5; border: 1px solid #34d399; color: #065f46; font-size: 12.5px; font-weight: 600;
+		}
+		.revir-kbd-hint {
+			font-size: 11px; color: var(--muted, #64748b); font-weight: 600;
+		}
+		.revir-kbd-hint kbd {
+			background: var(--surface, #ffffff); border: 1px solid var(--line, #cbd5e1);
+			border-radius: 4px; padding: 1px 5px; font-size: 10.5px; font-family: ui-monospace, monospace;
+		}
+		</style>""",
+		unsafe_allow_html=True,
+	)
+
+	act_badge = (
+		f" · 📌 Aktif Kişi: <strong>{html.escape(str(ctx_api['mask_kvkk_value'](active_person['full_name'], 'name')))}</strong> "
+		f"({html.escape(str(active_person.get('class_name', '—')))})"
+		if active_person else ""
+	)
+	ui.markdown(
+		f"<div class='revir-office-studio-root'>"
+		f"<div class='revir-office-studio-hdr'>"
+		f"<div>"
+		f"<div style='font-size:15.5px;font-weight:800;color:var(--text-heading,#0f172a);'>"
+		f"🛠️ Office &amp; A4 Belge Stüdyosu — <code>{html.escape(file_path.name)}</code> &nbsp;{sync_pill_html}</div>"
+		f"<div style='font-size:12px;color:var(--muted,#64748b);margin-top:2px;'>"
+		f"🏷️ <strong>{html.escape(ext.upper().strip('.'))}</strong> · 📏 {html.escape(size_lbl)} · 🕒 {html.escape(mtime_lbl)} · "
+		f"🏫 <strong>{html.escape(str(app_cfg.get('school_name', 'Okul Reviri')))}</strong>{act_badge}</div>"
+		f"</div>"
+		f"<div class='revir-kbd-hint'>"
+		f"<kbd>Ctrl+S</kbd> Kaydet &nbsp;·&nbsp; <kbd>Ctrl+Z</kbd>/<kbd>Y</kbd> Geri/İleri &nbsp;·&nbsp; <kbd>Ctrl+F</kbd> Bul"
+		f"</div>"
+		f"</div>"
+		f"<div id='revir-office-sync-banner-{html.escape(fhash)}' class='revir-office-sync-banner'>"
+		f"<span data-sync-msg>🔄 Microsoft Office kaydı algılandı — Diskten yenileyebilirsiniz.</span>"
+		f"</div>"
+		f"</div>",
+		unsafe_allow_html=True,
+	)
+
+	tb_c1, tb_c2, tb_c3, tb_c4, tb_c5 = ui.columns([1.45, 1.15, 1.35, 1.15, 0.95])
+	with tb_c1:
+		sys_lbl = get_office_app_button_label(ext)
+		if ui.button(
+			sys_lbl,
+			type="secondary",
+			use_container_width=True,
+			key=f"studio_open_office_{fhash}",
+			help="Dosyayı bilgisayarda kurulu gerçek Microsoft Office / masaüstü uygulamasında açar; Ctrl+S yaptığınızda otomatik senkronize eder.",
+		):
+			res_open = open_evrak_in_system_app(
+				evrak_dir,
+				file_path.name,
+				cover_callback=lambda p: ctx_api["get_or_create_document_cover"](p, force=True),
+			)
+			if res_open.get("ok"):
+				st_o = res_open.get("status") or {}
+				if st_o.get("sha256"):
+					ui.session_state[last_seen_sha_k] = st_o["sha256"]
+				ui.session_state[flash_k] = (
+					f"💻 `{file_path.name}` yerel masaüstü uygulamasında açıldı ve önceki sürüm yedeği alındı. "
+					f"Uygulamada `Ctrl+S` yaptığınızda Evrak Deposu otomatik güncellenir."
+				)
+			else:
+				ui.session_state[err_k] = str(res_open.get("error") or "Masaüstü uygulaması başlatılamadı.")
+			ui.rerun(scope="fragment")
+
+	with tb_c2:
+		if ui.button(
+			"🔄 Diskten Yenile",
+			type="secondary",
+			use_container_width=True,
+			key=f"studio_reload_disk_{fhash}",
+			help="Harici Office uygulamasında yapılan son kayıtları ve kapak görselini Stüdyoya yükler.",
+		):
+			sync_mgr.check_file_once(file_path)
+			_clear_studio_session_cache_for_file(fhash)
+			ctx_api["get_or_create_document_cover"](file_path, force=True)
+			ui.session_state[flash_k] = f"🔄 `{file_path.name}` diskteki en güncel haliyle yeniden yüklendi."
+			ui.rerun(scope="fragment")
+
+	with tb_c3:
+		with ui.popover(f"🕘 Sürüm Geçmişi ({len(versions)})", use_container_width=True, help="Otomatik alınan son 5 sürüm yedeğini görüntüle veya geri yükle"):
+			ui.markdown(f"##### 🕘 Sürüm Geçmişi (`{file_path.name}`)")
+			ui.caption(f"Her kayıt ve yerel Office açılışı öncesinde otomatik olarak son **{MAX_VERSIONS_PER_DOCUMENT}** sürüm saklanır.")
+			if ui.button("📸 Şu Anki Hali Manuel Yedekle", type="secondary", use_container_width=True, key=f"studio_ver_snap_{fhash}"):
+				bp = create_document_version_backup(file_path, evrak_dir, reason="auto")
+				if bp:
+					ui.session_state[flash_k] = "📸 Mevcut dosya durumu sürüm geçmişine eklendi."
+				else:
+					ui.session_state[flash_k] = "ℹ️ Mevcut dosya zaten en son sürüm yedeğiyle birebir aynı."
+				ui.rerun(scope="fragment")
+			if not versions:
+				ui.info("Henüz kayıtlı önceki sürüm bulunmuyor. İlk düzenleme veya Office açılışında otomatik oluşturulur.")
+			else:
+				v_mime = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
+				for v_item in versions:
+					vid = v_item["version_id"]
+					with ui.container(border=True):
+						ui.markdown(f"**#{v_item['index']} · {v_item['created_label']}**")
+						ui.caption(f"🏷️ {v_item['reason_label']} · 📏 {v_item['size_label']}")
+						vc1, vc2 = ui.columns(2)
+						with vc1:
+							if ui.button("⏪ Geri Yükle", type="primary", use_container_width=True, key=f"studio_ver_rest_{fhash}_{vid}"):
+								ok_r, msg_r = restore_document_version(file_path, vid, evrak_dir)
+								if ok_r:
+									_clear_studio_session_cache_for_file(fhash)
+									ctx_api["get_or_create_document_cover"](file_path, force=True)
+									ui.session_state[flash_k] = msg_r
+								else:
+									ui.session_state[err_k] = msg_r
+								ui.rerun(scope="fragment")
+						with vc2:
+							bp_ref: Path = v_item["backup_path"]
+							ui.download_button(
+								"📥 İndir",
+								data=lambda _bp=bp_ref: _bp.read_bytes(),
+								file_name=f"{file_path.stem}_{vid}{ext}",
+								mime=v_mime,
+								use_container_width=True,
+								key=f"studio_ver_dl_{fhash}_{vid}",
+							)
+
+	with tb_c4:
 		mime_t = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
 		ui.download_button(
-			"📥 Güncel Dosyayı İndir",
+			"📥 Güncel İndir",
 			data=lambda _p=file_path: _p.read_bytes(),
 			file_name=file_path.name,
 			mime=mime_t,
@@ -2353,10 +2707,29 @@ def render_document_studio_dialog(file_path: Path, ctx_api: dict[str, Any]) -> N
 			key=f"studio_dl_{fhash}",
 		)
 
-	flash_k = f"studio_flash_{fhash}"
+	with tb_c5:
+		ui.markdown(
+			'<button type="button" class="revir-btn revir-btn-secondary" style="width:100%;" '
+			'onclick="window.__revirToggleModalFullscreen && window.__revirToggleModalFullscreen()" '
+			'title="Stüdyo penceresini tam ekran büyüt / küçült">⤢ Tam Ekran</button>',
+			unsafe_allow_html=True,
+		)
+
+	ui.components.v1.html(
+		osuite.build_studio_shell_script(
+			fhash=fhash,
+			filename=file_path.name,
+			refresh_btn_key=f"studio_reload_disk_{fhash}",
+		),
+		height=0,
+	)
+
 	f_msg = ui.session_state.pop(flash_k, None)
 	if f_msg:
 		ui.success(f_msg)
+	e_msg = ui.session_state.pop(err_k, None)
+	if e_msg:
+		ui.error(e_msg)
 
 	if ext == ".pdf":
 		_render_pdf_studio(file_path, fhash, evrak_dir, ctx_api, app_cfg, active_person, is_gai_on, gai_key, gai_model, flash_k)
@@ -2364,12 +2737,16 @@ def render_document_studio_dialog(file_path: Path, ctx_api: dict[str, Any]) -> N
 		_render_docx_studio(file_path, fhash, evrak_dir, ctx_api, app_cfg, active_person, is_gai_on, gai_key, gai_model, flash_k)
 	elif ext == ".xlsx":
 		_render_xlsx_studio(file_path, fhash, evrak_dir, ctx_api, app_cfg, active_person, is_gai_on, gai_key, gai_model, flash_k)
+	elif ext == ".pptx":
+		_render_pptx_studio(file_path, fhash, evrak_dir, ctx_api, app_cfg, active_person, is_gai_on, gai_key, gai_model, flash_k)
 	elif ext in (".png", ".jpg", ".jpeg", ".webp"):
 		_render_image_studio(file_path, fhash, evrak_dir, ctx_api, flash_k)
 	elif ext in (".txt", ".csv"):
 		_render_text_studio(file_path, fhash, evrak_dir, ctx_api, flash_k)
+	elif ext in (".doc", ".xls", ".ppt"):
+		_render_legacy_office_studio(file_path, fhash, evrak_dir, ctx_api, redir_k, flash_k, err_k)
 	else:
-		ui.info(f"`{ext}` biçimi için doğrudan düzenleme şu an desteklenmiyor. Word (`.docx`), Excel (`.xlsx`), PDF (`.pdf`), Resim (`.png`/`.jpg`) veya Metin (`.txt`/`.csv`) dosyalarını bu stüdyoda düzenleyebilirsiniz.")
+		ui.info(f"`{ext}` biçimi için doğrudan düzenleme şu an desteklenmiyor; üstteki **{sys_lbl}** düğmesiyle masaüstü uygulamasında açabilirsiniz.")
 
 
 def _render_pdf_studio(
@@ -2573,10 +2950,12 @@ def _render_pdf_studio(
 	col_prev, col_edit = ui.columns([1.28, 1.02], gap="large", sticky_first_col=True)
 
 	with col_edit:
-		st_tab_fields, st_tab_add, st_tab_save = ui.tabs([
+		st_tab_fields, st_tab_texted, st_tab_add, st_tab_pages, st_tab_save = ui.tabs([
 			f"✍️ Alanlar ({len(cur_fields)})",
-			"🖋️ Yazı Tipi, Konum & PNG İmza",
-			"💾 Kaydet & Dışa Aktar",
+			"✏️ Metin Düzenle",
+			"🖍️ İşaretle & İmza",
+			f"📑 Sayfalar ({num_pages})",
+			"💾 Kaydet",
 		])
 
 		with st_tab_fields:
@@ -2634,7 +3013,105 @@ def _render_pdf_studio(
 								f["color"] = c1.selectbox("Renk", col_opts, index=cur_ci, key=f"pdf_fc_{fhash}_{cur_pg}_{fid}")
 								f["clear_bg"] = c2.checkbox("Arkadaki noktaları/çizgiyi ört", value=bool(f.get("clear_bg")), key=f"pdf_fbg_{fhash}_{cur_pg}_{fid}")
 
+		with st_tab_texted:
+			ui.caption("PDF sayfasındaki mevcut metin satırlarını seçip değiştirebilirsiniz. Eski metin `PyMuPDF` Redaction ile temizlenir ve aynı koordinata Türkçe vektörel fontla yazılır.")
+			txt_lines = scan_pdf_existing_text_lines(file_path, cur_pg)
+			if not txt_lines:
+				ui.info("Bu sayfada seçilebilir vektörel metin katmanı bulunamadı (taranmış resim PDF). Üstteki Gemini Vision tarayıcısını veya '🖍️ İşaretle & İmza' sekmesindeki serbest metin kutusunu kullanabilirsiniz.")
+			else:
+				q_flt = ui.text_input("🔍 Sayfadaki Metin Satırlarında Ara", placeholder="Değiştirilecek kelimeyi yazın...", key=f"pdf_txted_flt_{fhash}_{cur_pg}")
+				filtered_lns = [
+					ln for ln in txt_lines
+					if not q_flt.strip() or tr_fold(q_flt) in tr_fold(ln["orig_text"])
+				]
+				if not filtered_lns:
+					ui.warning("Aranan ifadeyle eşleşen satır bulunamadı.")
+				else:
+					ln_labels = [
+						f"#{i + 1} (Y:{ln['y0']:.0f}) — {ln['orig_text'][:62]}"
+						for i, ln in enumerate(filtered_lns)
+					]
+					picked_ln_lbl = ui.selectbox("📌 Düzenlenecek Metin Satırı", ln_labels, index=0, key=f"pdf_txted_pick_{fhash}_{cur_pg}")
+					picked_ln = filtered_lns[ln_labels.index(picked_ln_lbl)]
+					ln_id = picked_ln["id"]
+
+					new_line_txt = ui.text_input(
+						"✏️ Yeni Metin (Boş bırakılırsa seçili satır PDF'ten silinir)",
+						value=picked_ln["orig_text"],
+						key=f"pdf_txted_val_{fhash}_{cur_pg}_{ln_id}",
+					)
+					te1, te2, te3 = ui.columns(3)
+					te_fs = float(te1.number_input("Punto (pt)", min_value=6.0, max_value=48.0, value=float(picked_ln["font_size"]), step=0.5, key=f"pdf_txted_fs_{fhash}_{cur_pg}_{ln_id}"))
+					te_b = te2.checkbox("Kalın (B)", value=bool(picked_ln["bold"]), key=f"pdf_txted_b_{fhash}_{cur_pg}_{ln_id}")
+					te_col = te3.selectbox("Renk", ["#0F172A", "#0F3073", "#B81C1C", "#0A705C"], index=0, key=f"pdf_txted_c_{fhash}_{cur_pg}_{ln_id}")
+
+					if ui.button("✅ Mevcut Metni PDF Üzerinde Değiştir", type="primary", use_container_width=True, key=f"pdf_txted_apply_{fhash}_{cur_pg}_{ln_id}"):
+						ed_item = dict(picked_ln, new_text=new_line_txt, font_size=te_fs, bold=te_b, color_hex=te_col)
+						if ed_item["new_text"] == ed_item["orig_text"]:
+							ui.warning("Metinde henüz bir değişiklik yapmadınız.")
+						else:
+							cnt_ed = apply_pdf_inplace_text_edits(file_path, file_path, [ed_item], unicode_font_finder=find_unicode_ttf_font)
+							ctx_api["get_or_create_document_cover"](file_path, force=True)
+							ui.session_state[flash_k] = f"✏️ Sayfa {cur_pg + 1} üzerindeki mevcut metin satırı yerinde güncellendi ({cnt_ed} değişiklik, önceki sürüm yedeklendi)!"
+							ui.rerun(scope="fragment")
+
 		with st_tab_add:
+			with ui.expander("🖍️ Fosforlu Vurgulama (Highlight), Alt Çizgi, Şekil & Yapışkan Not Ekle", expanded=False):
+				mk_c1, mk_c2 = ui.columns([1.5, 1.0])
+				mk_kind_lbl = mk_c1.selectbox(
+					"İşaretleme Türü",
+					[
+						"🖍️ Fosforlu Vurgulama (Highlight)",
+						"▁ Alt Çizgi (Underline)",
+						"▭ Dikdörtgen Çerçeve",
+						"➔ Ok İşareti",
+						"🗒️ Yapışkan Açıklama Kutusu",
+					],
+					key=f"pdf_mk_kind_{fhash}_{cur_pg}",
+				)
+				mk_color_lbl = mk_c2.selectbox(
+					"Renk",
+					["Sarı (#FEF08A)", "Yeşil (#86EFAC)", "Pembe (#F9A8D4)", "Kırmızı (#DC2626)", "Mavi (#2563EB)"],
+					key=f"pdf_mk_col_{fhash}_{cur_pg}",
+				)
+				mk_hex = re.search(r"(#[0-9A-Fa-f]{6})", mk_color_lbl).group(1)  # type: ignore[union-attr]
+				mk_code = (
+					"highlight" if "Fosforlu" in mk_kind_lbl else
+					("underline" if "Alt Çizgi" in mk_kind_lbl else
+					("rect" if "Dikdörtgen" in mk_kind_lbl else
+					("arrow" if "Ok" in mk_kind_lbl else "sticky_note")))
+				)
+
+				# İster mevcut bir satırın üstünü vurgula, ister sol kâğıtta tıklanan konuma ekle
+				pg_lns_mk = scan_pdf_existing_text_lines(file_path, cur_pg)
+				target_opts = ["📍 Sol A4 Kâğıtta Tıklanan Konuma Uygula"] + [f"Satır #{i+1}: {l['orig_text'][:48]}" for i, l in enumerate(pg_lns_mk[:60])]
+				mk_target = ui.selectbox("Hedef Bölge", target_opts, index=0, key=f"pdf_mk_tgt_{fhash}_{cur_pg}")
+				mk_note = ""
+				if mk_code == "sticky_note":
+					mk_note = ui.text_area("🗒️ Açıklama Notu Metni", placeholder="Sayfa üzerine eklenecek notu yazın...", height=68, key=f"pdf_mk_note_{fhash}_{cur_pg}")
+				mk_w_pct = float(ui.number_input("Genişlik (%)", min_value=5.0, max_value=90.0, value=32.0, step=3.0, key=f"pdf_mk_wp_{fhash}_{cur_pg}"))
+
+				if ui.button("🖍️ İşaretlemeyi Sayfaya Uygula", type="primary", use_container_width=True, key=f"pdf_mk_apply_{fhash}_{cur_pg}"):
+					if mk_target.startswith("Satır #"):
+						l_idx = target_opts.index(mk_target) - 1
+						ln_m = pg_lns_mk[l_idx]
+						r_tup = (ln_m["x0"] - 2.0, ln_m["y0"] - 1.5, ln_m["x1"] + 2.0, ln_m["y1"] + 1.5)
+					else:
+						cxp = float(ui.session_state.get(cursor_xp_k, 18.0))
+						cyp = float(ui.session_state.get(cursor_yp_k, 78.0))
+						rx0 = pw * cxp / 100.0
+						ry0 = ph * cyp / 100.0
+						rh_pt = 54.0 if mk_code == "sticky_note" else 18.0
+						r_tup = (rx0, ry0, min(pw - 10.0, rx0 + pw * mk_w_pct / 100.0), min(ph - 10.0, ry0 + rh_pt))
+					apply_pdf_markup_annotation(
+						file_path, file_path,
+						page_idx=cur_pg, annot_kind=mk_code, rect_tuple=r_tup, color_hex=mk_hex, note_text=mk_note,
+						unicode_font_finder=find_unicode_ttf_font,
+					)
+					ctx_api["get_or_create_document_cover"](file_path, force=True)
+					ui.session_state[flash_k] = f"🖍️ Sayfa {cur_pg + 1} üzerine {mk_kind_lbl} eklendi!"
+					ui.rerun(scope="fragment")
+
 			_render_overlay_and_signature_controls(
 				fields=cur_fields,
 				page_idx=cur_pg,
@@ -2647,6 +3124,92 @@ def _render_pdf_studio(
 				cursor_yp_k=cursor_yp_k,
 				sel_idx_k=sel_idx_k,
 			)
+
+		with st_tab_pages:
+			ui.markdown(f"##### 📑 PDF Sayfa Yönetimi (Aktif: **Sayfa {cur_pg + 1} / {num_pages}**)")
+			ui.caption("Her sayfa işlemi öncesinde mevcut PDF otomatik olarak **🕘 Sürüm Geçmişi** altına yedeklenir.")
+			pg_b1, pg_b2, pg_b3 = ui.columns(3)
+			with pg_b1:
+				if ui.button("↻ 90° Sağa Döndür", use_container_width=True, key=f"pdf_rot_r_{fhash}_{cur_pg}"):
+					ok_p, msg_p = manipulate_pdf_pages(file_path, file_path, operation="rotate", page_idx=cur_pg, rotate_deg=90)
+					if ok_p:
+						ctx_api["get_or_create_document_cover"](file_path, force=True)
+						ui.session_state[flash_k] = msg_p
+						ui.rerun(scope="fragment")
+					else:
+						ui.error(msg_p)
+			with pg_b2:
+				if ui.button("↺ 90° Sola Döndür", use_container_width=True, key=f"pdf_rot_l_{fhash}_{cur_pg}"):
+					ok_p, msg_p = manipulate_pdf_pages(file_path, file_path, operation="rotate", page_idx=cur_pg, rotate_deg=-90)
+					if ok_p:
+						ctx_api["get_or_create_document_cover"](file_path, force=True)
+						ui.session_state[flash_k] = msg_p
+						ui.rerun(scope="fragment")
+					else:
+						ui.error(msg_p)
+			with pg_b3:
+				if ui.button("🗑️ Bu Sayfayı Sil", disabled=(num_pages <= 1), use_container_width=True, key=f"pdf_del_pg_{fhash}_{cur_pg}"):
+					ok_p, msg_p = manipulate_pdf_pages(file_path, file_path, operation="delete", page_idx=cur_pg)
+					if ok_p:
+						ui.session_state.pop(state_key, None)
+						ui.session_state.pop(f"pdf_pg_sel_{fhash}", None)
+						ctx_api["get_or_create_document_cover"](file_path, force=True)
+						ui.session_state[flash_k] = msg_p
+						ui.rerun(scope="fragment")
+					else:
+						ui.error(msg_p)
+
+			mv1, mv2 = ui.columns(2)
+			with mv1:
+				if ui.button("⬆️ Sayfayı Bir Öne Taşı", disabled=(cur_pg <= 0), use_container_width=True, key=f"pdf_mv_prev_{fhash}_{cur_pg}"):
+					ok_p, msg_p = manipulate_pdf_pages(file_path, file_path, operation="move_prev", page_idx=cur_pg)
+					if ok_p:
+						ui.session_state.pop(state_key, None)
+						ctx_api["get_or_create_document_cover"](file_path, force=True)
+						ui.session_state[flash_k] = msg_p
+						ui.rerun(scope="fragment")
+			with mv2:
+				if ui.button("⬇️ Sayfayı Bir Arkaya Taşı", disabled=(cur_pg >= num_pages - 1), use_container_width=True, key=f"pdf_mv_next_{fhash}_{cur_pg}"):
+					ok_p, msg_p = manipulate_pdf_pages(file_path, file_path, operation="move_next", page_idx=cur_pg)
+					if ok_p:
+						ui.session_state.pop(state_key, None)
+						ctx_api["get_or_create_document_cover"](file_path, force=True)
+						ui.session_state[flash_k] = msg_p
+						ui.rerun(scope="fragment")
+
+			ui.divider()
+			ui.markdown("###### 📎 Başka Bir PDF Dosyasını Sona Birleştir")
+			other_pdfs = [
+				f.name for f in sorted(evrak_dir.iterdir(), key=lambda x: x.name.lower())
+				if f.is_file() and f.suffix.lower() == ".pdf" and f.name != file_path.name and not is_ignored_depot_filename(f.name)
+			] if evrak_dir.exists() else []
+			if other_pdfs:
+				sel_merge_nm = ui.selectbox("Depodan Eklenecek PDF", other_pdfs, index=0, key=f"pdf_merge_sel_{fhash}")
+				if ui.button("📎 Seçili PDF'i Bu Belgenin Sonuna Birleştir", type="secondary", use_container_width=True, key=f"pdf_merge_btn_{fhash}"):
+					ok_m, msg_m = manipulate_pdf_pages(file_path, file_path, operation="merge", merge_pdf_path=evrak_dir / sel_merge_nm)
+					if ok_m:
+						ctx_api["get_or_create_document_cover"](file_path, force=True)
+						ui.session_state[flash_k] = msg_m
+						ui.rerun(scope="fragment")
+					else:
+						ui.error(msg_m)
+			else:
+				ui.caption("Depoda birleştirilebilecek başka bir `.pdf` dosyası bulunmuyor.")
+
+			ui.divider()
+			ui.markdown("###### ✂️ Seçili Sayfaları Yeni PDF Olarak Ayıkla")
+			ex1, ex2 = ui.columns([1.2, 1.5])
+			ex_range = ex1.text_input("Sayfa Aralığı", value=f"{cur_pg + 1}", placeholder="Örn: 1-3, 5", key=f"pdf_ex_rng_{fhash}")
+			ex_stem = ex2.text_input("Yeni PDF Adı", value=f"{file_path.stem}_secili", key=f"pdf_ex_stem_{fhash}")
+			if ui.button("📑 Seçili Sayfaları Yeni PDF Olarak Kaydet", type="primary", use_container_width=True, key=f"pdf_ex_btn_{fhash}"):
+				ex_target = _unique_target_path(evrak_dir, ex_stem, ".pdf")
+				ok_e, msg_e = manipulate_pdf_pages(file_path, ex_target, operation="extract", extract_spec=ex_range)
+				if ok_e:
+					ctx_api["get_or_create_document_cover"](ex_target, force=True)
+					ui.session_state[flash_k] = msg_e
+					ui.rerun(scope="fragment")
+				else:
+					ui.error(msg_e)
 
 		with st_tab_save:
 			filled_total = sum(
@@ -2713,98 +3276,89 @@ def _render_docx_studio(
 	import base64 as _b64
 	import pymupdf
 
-	st_key = f"docx_studio_data_{fhash}"
-	if st_key not in ui.session_state:
-		paras, tables = _load_docx_structure(file_path)
-		ui.session_state[st_key] = {
-			"paras": paras,
-			"tables": tables,
-			"appended": [],
-			"overlays": [],
-		}
-	st = ui.session_state[st_key]
-	paras: list[dict[str, Any]] = st["paras"]
-	tables: list[pd.DataFrame] = st["tables"]
-	overlays: list[dict[str, Any]] = st.setdefault("overlays", [])
+	rich_key = f"docx_rich_model_{fhash}"
+	if rich_key not in ui.session_state:
+		ui.session_state[rich_key] = load_docx_rich_model(file_path)
+	doc_model: dict[str, Any] = ui.session_state[rich_key]
 
-	# Üst Tipografi ve Canlı A4 Çalışma Kipi Şeridi
-	tp1, tp2, tp3, tp4 = ui.columns([1.4, 0.9, 1.1, 1.6])
-	with tp1:
-		doc_font_family = ui.selectbox("🔤 Belge Yazı Tipi", FONT_FAMILY_OPTIONS, index=0, key=f"docx_ff_{fhash}")
-	with tp2:
-		doc_font_size = int(ui.number_input("📏 Punto (pt)", min_value=8, max_value=22, value=11, step=1, key=f"docx_fs_{fhash}"))
-	with tp3:
-		doc_align = ui.selectbox("📐 Hizalama", ALIGN_OPTIONS, index=0, key=f"docx_al_{fhash}")
-	with tp4:
-		live_mode = ui.radio(
-			"Canlı A4 Modu",
-			["🖋️ A4 Konum & PNG İmza", "🖱️ A4 Üstünde Metin Düzenle"],
-			horizontal=True,
-			key=f"docx_live_mode_{fhash}",
-		)
+	ov_key = f"docx_studio_ov_{fhash}"
+	if ov_key not in ui.session_state:
+		ui.session_state[ov_key] = []
+	overlays: list[dict[str, Any]] = ui.session_state[ov_key]
 
-	# Hızlı Bul & Değiştir + Okul/Kişi Yer Tutucu Şeridi (%100 Çevrimdışı)
-	with ui.expander("🔎 Hızlı Bul & Değiştir + Okul / Öğrenci Bilgilerini Otomatik Yerleştir", expanded=False):
-		fr1, fr2, fr3 = ui.columns([1.8, 1.8, 1.2])
-		find_txt = fr1.text_input("Aranacak Metin", placeholder="Örn: [TARİH] veya 2025-2026", key=f"docx_find_{fhash}")
-		rep_txt = fr2.text_input("Yeni Metin", placeholder="Örn: 21.11.2026", key=f"docx_rep_{fhash}")
-		with fr3:
-			ui.markdown("<div style='height:24px'></div>", unsafe_allow_html=True)
-			if ui.button("🔄 Tümünde Değiştir", type="primary", use_container_width=True, key=f"docx_do_rep_{fhash}"):
-				if find_txt:
-					hit = 0
-					for p in paras:
-						if find_txt in p["text"]:
-							p["text"] = p["text"].replace(find_txt, rep_txt)
-							ui.session_state[f"docx_p_{fhash}_{p['index']}"] = p["text"]
-							hit += 1
-					for df in tables:
-						if not df.empty:
-							for col in df.columns:
-								mask = df[col].astype(str).str.contains(re.escape(find_txt), na=False)
-								if mask.any():
-									df[col] = df[col].astype(str).str.replace(find_txt, rep_txt, regex=False)
-									hit += int(mask.sum())
-					ui.session_state[flash_k] = f"🔄 {hit} yerde değiştirme uygulandı."
+	placeholders_map = {
+		"[OKUL_ADI]": str(app_cfg.get("school_name") or ""),
+		"[HEMSIRE_ADI]": str(app_cfg.get("nurse_name") or ""),
+		"[HEMŞİRE_ADI]": str(app_cfg.get("nurse_name") or ""),
+		"[MUDUR_ADI]": str(app_cfg.get("principal_name") or ""),
+		"[MÜDÜR_ADI]": str(app_cfg.get("principal_name") or ""),
+		"[TARIH]": date.today().strftime("%d.%m.%Y"),
+		"[TARİH]": date.today().strftime("%d.%m.%Y"),
+		"[OGRENCI_ADI]": str(active_person.get("full_name") or "") if active_person else "",
+		"[ÖĞRENCİ_ADI]": str(active_person.get("full_name") or "") if active_person else "",
+		"[SINIF]": str(active_person.get("class_name") or "") if active_person else "",
+		"[OKUL_NO]": str(active_person.get("student_no") or "") if active_person else "",
+	}
+
+	wd_sync_k = f"docx_ribbon_sync_{fhash}"
+	raw_wd_ev = ui.text_input("", value="", key=wd_sync_k, label_visibility="collapsed")
+	if raw_wd_ev.strip():
+		try:
+			wev = json.loads(raw_wd_ev)
+			if isinstance(wev, dict) and isinstance(wev.get("doc_model"), dict):
+				new_dm = wev["doc_model"]
+				ui.session_state[rich_key] = new_dm
+				doc_model = new_dm
+				op_w = str(wev.get("op") or "")
+				copy_stem = str(wev.get("copy_stem") or f"{file_path.stem}_duzenlenmis").strip() or f"{file_path.stem}_duzenlenmis"
+
+				if op_w == "save_over":
+					save_rich_html_to_docx(file_path, file_path, doc_model)
+					ui.session_state[rich_key] = load_docx_rich_model(file_path)
+					ctx_api["get_or_create_document_cover"](file_path, force=True)
+					ui.session_state[flash_k] = f"✅ `{file_path.name}` (run biçimleri, tablolar, görseller ve üst/altbilgi korunarak) kaydedildi!"
+					ui.session_state[wd_sync_k] = ""
 					ui.rerun(scope="fragment")
-
-		if ui.button("⚡ Yer Tutucuları ([OKUL_ADI], [TARIH], [HEMSIRE_ADI], [OGRENCI_ADI], [SINIF]) Otomatik Doldur", use_container_width=True, key=f"docx_fill_ph_{fhash}"):
-			ph_map = {
-				"[OKUL_ADI]": str(app_cfg.get("school_name") or ""),
-				"[HEMSIRE_ADI]": str(app_cfg.get("nurse_name") or ""),
-				"[MUDUR_ADI]": str(app_cfg.get("principal_name") or ""),
-				"[TARIH]": date.today().strftime("%d.%m.%Y"),
-				"[TARİH]": date.today().strftime("%d.%m.%Y"),
-				"[OGRENCI_ADI]": str(active_person.get("full_name") or "") if active_person else "",
-				"[ÖĞRENCİ_ADI]": str(active_person.get("full_name") or "") if active_person else "",
-				"[SINIF]": str(active_person.get("class_name") or "") if active_person else "",
-			}
-			hit = 0
-			for p in paras:
-				for k_ph, v_ph in ph_map.items():
-					if v_ph and k_ph in p["text"]:
-						p["text"] = p["text"].replace(k_ph, v_ph)
-						ui.session_state[f"docx_p_{fhash}_{p['index']}"] = p["text"]
-						hit += 1
-			for df in tables:
-				for col in df.columns:
-					for k_ph, v_ph in ph_map.items():
-						if v_ph:
-							s_col = df[col].astype(str)
-							if s_col.str.contains(re.escape(k_ph), na=False).any():
-								df[col] = s_col.str.replace(k_ph, v_ph, regex=False)
-								hit += 1
-			ui.session_state[flash_k] = f"⚡ {hit} yer tutucu otomatik dolduruldu!" if hit else "Belgede eşleşen köşeli parantezli yer tutucu bulunamadı."
-			ui.rerun(scope="fragment")
+				elif op_w == "save_copy":
+					target_p = _unique_target_path(evrak_dir, copy_stem, ".docx")
+					save_rich_html_to_docx(file_path, target_p, doc_model)
+					ctx_api["get_or_create_document_cover"](target_p, force=True)
+					ui.session_state[flash_k] = f"✅ `{target_p.name}` Evrak Deposuna yeni Word belgesi olarak kaydedildi!"
+					ui.session_state[wd_sync_k] = ""
+					ui.rerun(scope="fragment")
+				elif op_w == "save_pdf":
+					hf_top = f"<p style='font-size:9pt;color:#64748b;border-bottom:0.5pt solid #cbd5e1;padding-bottom:3pt;'>{html.escape(str(doc_model.get('header_text') or ''))}</p>" if str(doc_model.get("header_text") or "").strip() else ""
+					hf_bot = f"<p style='font-size:9pt;color:#64748b;border-top:0.5pt solid #cbd5e1;padding-top:3pt;margin-top:12pt;'>{html.escape(str(doc_model.get('footer_text') or ''))}</p>" if str(doc_model.get("footer_text") or "").strip() else ""
+					m_pt = 24.0 if doc_model.get("margin_preset") == "narrow" else (54.0 if doc_model.get("margin_preset") == "wide" else 38.0)
+					ovs_by_pg: dict[int, list[dict[str, Any]]] = {}
+					for ov in overlays:
+						ovs_by_pg.setdefault(int(ov.get("page") or 0), []).append(ov)
+					pdf_bytes = render_html_body_to_pdf_bytes(
+						f"{hf_top}{doc_model.get('html') or '<p></p>'}{hf_bot}",
+						font_family="Arial",
+						font_size_pt=11.0,
+						landscape=bool(doc_model.get("landscape")),
+						margin_pt=m_pt,
+						overlays_by_page=ovs_by_pg or None,
+					)
+					pdf_target = _unique_target_path(evrak_dir, copy_stem, ".pdf")
+					pdf_target.write_bytes(pdf_bytes)
+					ctx_api["get_or_create_document_cover"](pdf_target, force=True)
+					ui.session_state[flash_k] = f"📑 `{pdf_target.name}` yüksek kaliteli vektör A4 PDF olarak Evrak Deposuna kaydedildi!"
+					ui.session_state[wd_sync_k] = ""
+					ui.rerun(scope="fragment")
+		except Exception as exc:
+			ui.error(f"Word kayıt hatası: {exc}")
+		ui.session_state[wd_sync_k] = ""
 
 	if is_gai_on:
-		with ui.expander("✨ Gemini AI Word Belge Düzenleme Yardımcısı (İsteğe Bağlı)", expanded=False):
+		with ui.expander("✨ Klinik Asistan (AI) Word Belge Düzenleme Yardımcısı", expanded=False):
 			w_inst = ui.text_input(
 				"💬 Belgede ne düzenlensin / eklensin?",
-				placeholder="Örn: Dili resmi MEB yazışma üslubuna çevir | Eksik imza ve tarih satırı ekle | Tabloyu seçili öğrenci bilgisine göre doldur",
+				placeholder="Örn: Dili resmi MEB yazışma üslubuna çevir | Eksik imza ve tarih bloğu ekle | Seçili öğrenciye göre uyarla",
 				key=f"docx_ai_inst_{fhash}",
 			)
-			if ui.button("✨ Gemini ile Düzenleme Önerisi Hazırla", type="primary", use_container_width=True, key=f"docx_ai_run_{fhash}"):
+			if ui.button("✨ AI ile Düzenleme Önerisi Hazırla", type="primary", use_container_width=True, key=f"docx_ai_run_{fhash}"):
 				if not w_inst.strip():
 					ui.warning("Lütfen bir talimat yazın.")
 				else:
@@ -2814,15 +3368,16 @@ def _render_docx_studio(
 							anon_ctx, _, _ = ctx_api["_build_person_anon_bundle"](int(active_person["id"]))
 						except Exception:
 							anon_ctx = ""
+					paras_tmp, tables_tmp = _load_docx_structure(file_path)
 					payload = {
-						"paragraphs": [{"index": p["index"], "text": p["text"]} for p in paras if p["text"].strip()][:60],
+						"paragraphs": [{"index": p["index"], "text": p["text"]} for p in paras_tmp if p["text"].strip()][:60],
 						"tables": [
 							{"table_index": ti, "headers": list(df.columns), "rows": df.head(25).values.tolist()}
-							for ti, df in enumerate(tables[:4])
+							for ti, df in enumerate(tables_tmp[:4])
 						],
 					}
 					school_ctx = f"Okul: {app_cfg.get('school_name', '')} | Hemşire: {app_cfg.get('nurse_name', '')} | Tarih: {date.today().strftime('%d.%m.%Y')}"
-					with ui.spinner("Gemini Word belgesini inceliyor..."):
+					with ui.spinner("Klinik Asistan Word belgesini inceliyor..."):
 						ok_dw, dw_res, used_m = gai.assist_office_document_with_gemini(
 							api_key=gai_key,
 							model=gai_model,
@@ -2833,32 +3388,32 @@ def _render_docx_studio(
 							anon_student_context=anon_ctx,
 						)
 					if ok_dw:
-						ui.session_state[f"docx_ai_prop_{fhash}"] = {"res": dw_res, "model": used_m}
+						ui.session_state[f"docx_ai_prop_{fhash}"] = {"res": dw_res, "model": used_m, "paras": paras_tmp}
 						ui.rerun(scope="fragment")
 					else:
-						ui.error(f"Gemini hatası: {dw_res.get('error')}")
+						ui.error(f"AI hatası: {dw_res.get('error')}")
 
 			prop = ui.session_state.get(f"docx_ai_prop_{fhash}")
 			if isinstance(prop, dict):
 				pr = prop["res"]
-				ui.info(f"🤖 **Gemini Önerisi ({prop['model']}):** {pr.get('explanation', '')}")
+				ui.info(f"🤖 **AI Önerisi ({prop['model']}):** {pr.get('explanation', '')}")
 				p_edits = pr.get("paragraph_edits") or []
 				p_adds = pr.get("append_paragraphs") or []
-				t_edits = pr.get("table_edits") or []
-				ui.caption(f"Önerilen değişiklikler: **{len(p_edits)}** paragraf düzenlemesi · **{len(p_adds)}** yeni paragraf · **{len(t_edits)}** tablo hücresi")
+				ui.caption(f"Önerilen: **{len(p_edits)}** paragraf düzenlemesi · **{len(p_adds)}** yeni paragraf")
 				ap_c1, ap_c2 = ui.columns(2)
 				with ap_c1:
-					if ui.button("✅ Gemini Önerilerini Belgeye Uygula", type="primary", use_container_width=True, key=f"docx_ai_apply_{fhash}"):
-						p_by_idx = {p["index"]: p for p in paras}
+					if ui.button("✅ Belge Tuvaline Uygula", type="primary", use_container_width=True, key=f"docx_ai_apply_{fhash}"):
+						cur_html = str(doc_model.get("html") or "")
+						orig_p_by_idx = {int(p["index"]): str(p.get("text") or "") for p in (prop.get("paras") or [])}
 						for pe in p_edits:
 							try:
 								pi = int(pe["index"])
-								nt = str(pe.get("new_text") or "")
+								old_t = orig_p_by_idx.get(pi, "").strip()
+								new_t = str(pe.get("new_text") or "")
 								if active_person:
-									nt = nt.replace("[ÖĞRENCİ_ADI]", str(active_person.get("full_name") or ""))
-								if pi in p_by_idx:
-									p_by_idx[pi]["text"] = nt
-									ui.session_state[f"docx_p_{fhash}_{pi}"] = nt
+									new_t = new_t.replace("[ÖĞRENCİ_ADI]", str(active_person.get("full_name") or ""))
+								if old_t and html.escape(old_t) in cur_html:
+									cur_html = cur_html.replace(html.escape(old_t), html.escape(new_t), 1)
 							except Exception:
 								pass
 						for pa in p_adds:
@@ -2866,134 +3421,83 @@ def _render_docx_studio(
 								nt = str(pa).strip()
 								if active_person:
 									nt = nt.replace("[ÖĞRENCİ_ADI]", str(active_person.get("full_name") or ""))
-								st["appended"].append(nt)
-						for te in t_edits:
-							try:
-								ti, ri, ci = int(te["table_index"]), int(te["row_index"]), int(te["col_index"])
-								if 0 <= ti < len(tables) and 0 <= ri < len(tables[ti]) and 0 <= ci < len(tables[ti].columns):
-									tables[ti].iat[ri, ci] = str(te.get("new_text") or "")
-							except Exception:
-								pass
+								cur_html += f"\n<p>{html.escape(nt)}</p>"
+						doc_model["html"] = cur_html
 						ui.session_state.pop(f"docx_ai_prop_{fhash}", None)
-						ui.session_state[flash_k] = "✅ Gemini önerileri düzenleyiciye aktarıldı!"
+						ui.session_state[flash_k] = "✅ AI önerileri A4 Word editörüne aktarıldı!"
 						ui.rerun(scope="fragment")
 				with ap_c2:
-					if ui.button("✖ Öneriyi İptal Et", use_container_width=True, key=f"docx_ai_dismiss_{fhash}"):
+					if ui.button("✖ İptal", use_container_width=True, key=f"docx_ai_dismiss_{fhash}"):
 						ui.session_state.pop(f"docx_ai_prop_{fhash}", None)
 						ui.rerun(scope="fragment")
 
-	pw, ph = 595.0, 842.0
-	ns = f"docx_st_{fhash}"
-	cursor_xp_k = f"{ns}_cxp"
-	cursor_yp_k = f"{ns}_cyp"
-	sel_idx_k = f"{ns}_sel_idx"
-	sync_k = f"{ns}_a4_sync"
-	inline_sync_k = f"{ns}_inline_sync"
+	wt_ed, wt_sig = ui.tabs([
+		"📘 Word Şerit Menü & Canlı A4 Editörü (Biçim Kayıpsız)",
+		f"🖋️ Tam Koordinatlı A4 PNG İmza & Kaşe Sahnesi ({len(overlays)})",
+	])
 
-	raw_inline = ui.text_input("", value="", key=inline_sync_k, label_visibility="collapsed")
-	if raw_inline.strip():
+	with wt_ed:
+		saved_sigs = list_saved_signatures(evrak_dir)
+		markup_wd, script_wd = osuite.build_docx_ribbon_editor_widget(
+			widget_id=f"rx_docx_editor_{fhash}",
+			stage_marker_id=f"a4_stage_docx_{fhash}_0",
+			sync_key=wd_sync_k,
+			doc_model=doc_model,
+			default_copy_stem=f"{file_path.stem}_duzenlenmis",
+			placeholders_map=placeholders_map,
+			saved_signatures=saved_sigs,
+		)
+		osuite.emit_office_widget(ui, markup_wd, script_wd)
+
+	with wt_sig:
+		is_land = bool(doc_model.get("landscape"))
+		raw_pdf_bytes = render_html_body_to_pdf_bytes(
+			doc_model.get("html") or "<p></p>",
+			font_family="Arial",
+			font_size_pt=11.0,
+			landscape=is_land,
+		)
+		doc_v = pymupdf.open(stream=raw_pdf_bytes, filetype="pdf")
 		try:
-			iev = json.loads(raw_inline)
-			if isinstance(iev, dict) and iev.get("op") == "p_edit":
-				pi_ed = int(iev["idx"])
-				new_t = str(iev.get("text") or "")
-				for p in paras:
-					if int(p["index"]) == pi_ed:
-						p["text"] = new_t
-						ui.session_state[f"docx_p_{fhash}_{pi_ed}"] = new_t
-						break
-		except Exception:
-			pass
-		ui.session_state[inline_sync_k] = ""
+			n_pgs = max(1, len(doc_v))
+			cur_pg_idx = 0
+			if n_pgs > 1:
+				sel_dp = ui.selectbox("📄 A4 Sayfası", [f"Sayfa {i + 1} / {n_pgs}" for i in range(n_pgs)], index=0, key=f"docx_pg_{fhash}")
+				cur_pg_idx = min(n_pgs - 1, int(sel_dp.split()[1]) - 1)
+			pg_obj = doc_v[cur_pg_idx]
+			pw, ph = float(pg_obj.rect.width), float(pg_obj.rect.height)
+			bg_png = pg_obj.get_pixmap(dpi=135).tobytes("png")
+		finally:
+			doc_v.close()
 
-	raw_sync = ui.text_input("", value="", key=sync_k, label_visibility="collapsed")
-	if raw_sync.strip():
-		changed, picked_idx = _sync_overlay_canvas_edits(overlays, raw_sync)
-		if changed:
-			try:
-				ev_d = json.loads(raw_sync)
-				if ev_d.get("op") == "cursor":
-					ui.session_state[cursor_xp_k] = float(ev_d.get("xp", 18.0))
-					ui.session_state[cursor_yp_k] = float(ev_d.get("yp", 78.0))
-					ui.session_state[f"{ns}_man_xp"] = round(float(ev_d.get("xp", 18.0)), 1)
-					ui.session_state[f"{ns}_man_yp"] = round(float(ev_d.get("yp", 78.0)), 1)
-				elif ev_d.get("op") == "move" and picked_idx is not None:
-					sf = overlays[picked_idx]
-					sf_id = sf["id"]
-					ui.session_state[f"{ns}_sel_x0_{sf_id}"] = round(float(sf["x0"]), 1)
-					ui.session_state[f"{ns}_sel_y0_{sf_id}"] = round(float(sf["y0"]), 1)
-					ui.session_state[f"{ns}_sel_w_{sf_id}"] = round(max(20.0, float(sf["x1"]) - float(sf["x0"])), 1)
-					ui.session_state[f"{ns}_sel_h_{sf_id}"] = round(max(14.0, float(sf["y1"]) - float(sf["y0"])), 1)
-			except Exception:
-				pass
-			if picked_idx is not None:
-				ui.session_state[sel_idx_k] = picked_idx
-		ui.session_state[sync_k] = ""
+		ns = f"docx_st_{fhash}"
+		cursor_xp_k = f"{ns}_cxp"
+		cursor_yp_k = f"{ns}_cyp"
+		sel_idx_k = f"{ns}_sel_idx"
+		sync_k = f"{ns}_a4_sync"
 
-	ui.markdown(
-		f"<style>.revir-field:has(input[data-key=\"{html.escape(inline_sync_k, quote=True)}\"]){{display:none!important}}</style>",
-		unsafe_allow_html=True,
-	)
+		raw_sync = ui.text_input("", value="", key=sync_k, label_visibility="collapsed")
+		if raw_sync.strip():
+			changed, picked_idx = _sync_overlay_canvas_edits(overlays, raw_sync)
+			if changed:
+				try:
+					ev_d = json.loads(raw_sync)
+					if ev_d.get("op") == "cursor":
+						ui.session_state[cursor_xp_k] = float(ev_d.get("xp", 62.0))
+						ui.session_state[cursor_yp_k] = float(ev_d.get("yp", 80.0))
+						ui.session_state[f"{ns}_man_xp"] = round(float(ev_d.get("xp", 62.0)), 1)
+						ui.session_state[f"{ns}_man_yp"] = round(float(ev_d.get("yp", 80.0)), 1)
+				except Exception:
+					pass
+				if picked_idx is not None:
+					ui.session_state[sel_idx_k] = picked_idx
+			ui.session_state[sync_k] = ""
 
-	# 2 Sütunlu Canlı A4 Stüdyo
-	col_prev, col_edit = ui.columns([1.28, 1.02], gap="large", sticky_first_col=True)
-
-	with col_edit:
-		t_p, t_t, t_ov, t_s = ui.tabs([
-			f"📝 Metin ({sum(1 for p in paras if p['text'].strip())})",
-			f"📊 Tablolar ({len(tables)})",
-			f"🖋️ Konum & PNG İmza ({len(overlays)})",
-			"💾 Kaydet & PDF",
-		])
-
-		with t_p:
-			non_empty = [p for p in paras if p["text"].strip()]
-			if not non_empty:
-				ui.info("Bu Word belgesinde metin paragrafı bulunmuyor; aşağıdan yeni paragraf ekleyebilir veya Tablolar sekmesini düzenleyebilirsiniz.")
-			for p in non_empty[:80]:
-				pi = p["index"]
-				h_val = 90 if len(p["text"]) > 130 else 62
-				p["text"] = ui.text_area(
-					f"Paragraf #{pi + 1} ({p['style']})",
-					value=p["text"],
-					height=h_val,
-					key=f"docx_p_{fhash}_{pi}",
-				)
-			ui.divider()
-			ui.markdown("##### ➕ Belge Sonuna Yeni Paragraf Ekle")
-			new_p_txt = ui.text_area("Eklenecek Metin", placeholder="Belgenin sonuna eklemek istediğiniz paragrafı yazın...", height=76, key=f"docx_newp_{fhash}")
-			if ui.button("➕ Paragrafı Belgeye Ekle", key=f"docx_addp_{fhash}"):
-				if new_p_txt.strip():
-					st["appended"].append(new_p_txt.strip())
-					ui.session_state[f"docx_newp_{fhash}"] = ""
-					ui.session_state[flash_k] = "➕ Yeni paragraf belge sonuna eklendi."
-					ui.rerun(scope="fragment")
-			if st["appended"]:
-				ui.caption(f"Belge sonuna eklenecek **{len(st['appended'])}** yeni paragraf:")
-				for ai, at in enumerate(st["appended"]):
-					ac1, ac2 = ui.columns([4.5, 0.7])
-					ac1.markdown(f"• {html.escape(at)}")
-					if ac2.button("✖", key=f"docx_rm_app_{fhash}_{ai}"):
-						st["appended"].pop(ai)
-						ui.rerun(scope="fragment")
-
-		with t_t:
-			if not tables:
-				ui.info("Bu Word belgesinde tablo bulunmuyor.")
-			else:
-				for ti, df in enumerate(tables):
-					ui.markdown(f"##### 📊 Tablo #{ti + 1}")
-					tables[ti] = ui.data_editor(
-						df,
-						num_rows="dynamic",
-						use_container_width=True,
-						key=f"docx_tbl_{fhash}_{ti}",
-					)
-
-		with t_ov:
+		col_prev, col_ctrl = ui.columns([1.28, 1.02], gap="large")
+		with col_ctrl:
 			_render_overlay_and_signature_controls(
 				fields=overlays,
-				page_idx=0,
+				page_idx=cur_pg_idx,
 				pw=pw,
 				ph=ph,
 				evrak_dir=evrak_dir,
@@ -3003,134 +3507,36 @@ def _render_docx_studio(
 				cursor_yp_k=cursor_yp_k,
 				sel_idx_k=sel_idx_k,
 			)
-
-		with t_s:
-			new_stem = ui.text_input("Farklı Kaydet Dosya Adı", value=f"{file_path.stem}_duzenlenmis", key=f"docx_sv_stem_{fhash}")
-			sig_ovs = [ov for ov in overlays if ov.get("field_type") == "signature"]
-			txt_ovs = [ov for ov in overlays if ov.get("field_type") != "signature" and str(ov.get("value") or "").strip()]
-
-			s1, s2 = ui.columns(2)
-			with s1:
-				if ui.button("💾 Word (.docx) Üzerine Kaydet", type="primary", use_container_width=True, key=f"docx_sv_over_{fhash}"):
-					edited_map = {p["index"]: p["text"] for p in paras}
-					tbl_map = {ti: df for ti, df in enumerate(tables)}
-					_save_docx_structure(
-						file_path, file_path, edited_map, st["appended"], tbl_map,
-						font_family=doc_font_family, font_size_pt=float(doc_font_size), default_align=doc_align,
-						signature_overlays=sig_ovs, extra_text_overlays=txt_ovs,
-					)
-					ctx_api["get_or_create_document_cover"](file_path, force=True)
-					ui.session_state.pop(st_key, None)
-					ui.session_state[flash_k] = f"✅ `{file_path.name}` (yazı tipi + imzalarla) başarıyla güncellendi!"
-					ui.rerun(scope="fragment")
-			with s2:
-				if ui.button("📄 Yeni Word Kopyası (.docx)", type="secondary", use_container_width=True, key=f"docx_sv_copy_{fhash}"):
-					target_p = _unique_target_path(evrak_dir, new_stem, ".docx")
-					edited_map = {p["index"]: p["text"] for p in paras}
-					tbl_map = {ti: df for ti, df in enumerate(tables)}
-					_save_docx_structure(
-						file_path, target_p, edited_map, st["appended"], tbl_map,
-						font_family=doc_font_family, font_size_pt=float(doc_font_size), default_align=doc_align,
-						signature_overlays=sig_ovs, extra_text_overlays=txt_ovs,
-					)
-					ctx_api["get_or_create_document_cover"](target_p, force=True)
-					ui.session_state[flash_k] = f"✅ `{target_p.name}` Evrak Deposuna yeni kopya olarak kaydedildi!"
-					ui.rerun(scope="fragment")
-
-			if ui.button("📑 Tam Konumlu İmzalı & Şekilli A4 PDF Olarak Kaydet (.pdf)", type="primary", use_container_width=True, key=f"docx_sv_pdf_{fhash}"):
-				inner_h = _docx_to_inner_html(file_path, paras_override=paras, tables_override=tables, appended_paras=st["appended"], default_align=doc_align)
-				ovs_by_pg: dict[int, list[dict[str, Any]]] = {}
+			if ui.button("📑 İmzalı Belgeyi Vektör A4 PDF Olarak Kaydet", type="primary", use_container_width=True, key=f"docx_ov_sv_pdf_{fhash}"):
+				ovs_by_pg2: dict[int, list[dict[str, Any]]] = {}
 				for ov in overlays:
-					pg_i = int(ov.get("page") or 0)
-					ovs_by_pg.setdefault(pg_i, []).append(ov)
-				pdf_bytes = render_html_body_to_pdf_bytes(
-					inner_h,
-					font_family=doc_font_family,
-					font_size_pt=float(doc_font_size),
-					landscape=False,
-					overlays_by_page=ovs_by_pg,
+					ovs_by_pg2.setdefault(int(ov.get("page") or 0), []).append(ov)
+				pdf_out_b = render_html_body_to_pdf_bytes(
+					doc_model.get("html") or "<p></p>",
+					font_family="Arial",
+					font_size_pt=11.0,
+					landscape=is_land,
+					overlays_by_page=ovs_by_pg2 or None,
 				)
-				pdf_target = _unique_target_path(evrak_dir, new_stem, ".pdf")
-				pdf_target.write_bytes(pdf_bytes)
-				ctx_api["get_or_create_document_cover"](pdf_target, force=True)
-				ui.session_state[flash_k] = f"📑 Tam konumlu PNG imzalı A4 PDF `{pdf_target.name}` olarak Evrak Deposuna kaydedildi!"
+				pdf_tp = _unique_target_path(evrak_dir, f"{file_path.stem}_imzali", ".pdf")
+				pdf_tp.write_bytes(pdf_out_b)
+				ctx_api["get_or_create_document_cover"](pdf_tp, force=True)
+				ui.session_state[flash_k] = f"📑 İmzalı Word belgesi `{pdf_tp.name}` olarak Evrak Deposuna kaydedildi!"
 				ui.rerun(scope="fragment")
-
-	with col_prev:
-		if "Doğrudan" in live_mode or "Metin Düzenle" in live_mode:
-			ff_css = _css_font_family(doc_font_family)
-			al_css = {"Sola Hizalı": "left", "Ortala": "center", "Sağa Hizalı": "right"}.get(doc_align, "left")
-			p_nodes: list[str] = []
-			for p in paras:
-				txt = str(p.get("text") or "").strip()
-				if not txt:
-					continue
-				pi = int(p["index"])
-				st_l = str(p.get("style") or "").lower()
-				tag = "h1" if ("heading 1" in st_l or "title" in st_l) else ("h2" if "heading 2" in st_l else ("h3" if "heading 3" in st_l else "p"))
-				p_nodes.append(
-					f'<{tag} contenteditable="true" data-live-pidx="{pi}" '
-					f'style="outline:none;border-radius:4px;padding:2px 4px;margin:0 0 6px 0;transition:background 0.15s;" '
-					f'onfocus="this.style.background=\'rgba(13,148,136,0.08)\';this.style.boxShadow=\'inset 0 0 0 1px #0d9488\';" '
-					f'onblur="this.style.background=\'transparent\';this.style.boxShadow=\'none\';if(window.__revirFieldChange){{window.__revirFieldChange(\'{html.escape(inline_sync_k, quote=True)}\', JSON.stringify({{op:\'p_edit\',idx:{pi},text:this.innerText}}));}}">'
-					f'{html.escape(txt)}</{tag}>'
-				)
-			for ap in st["appended"]:
-				if str(ap).strip():
-					p_nodes.append(f"<p>{html.escape(str(ap).strip())}</p>")
-			for df in tables:
-				if df is None or df.empty:
-					continue
-				ths = "".join(f"<th>{html.escape(str(c))}</th>" for c in df.columns)
-				trs = []
-				for _, r in df.head(40).iterrows():
-					cells_html = "".join(
-						"<td>{}</td>".format(html.escape(str(v) if not pd.isna(v) else ""))
-						for v in r.tolist()
-					)
-					trs.append(f"<tr>{cells_html}</tr>")
-				p_nodes.append(f"<table><thead><tr>{ths}</tr></thead><tbody>{''.join(trs)}</tbody></table>")
-
-			ui.markdown(
-				f"<div class='revir-a4-stage' style='padding:12px;'>"
-				f"<div style='display:flex;justify-content:space-between;width:100%;max-width:780px;align-items:center;'>"
-				f"<span class='revir-a4-page-badge'>🖱️ A4 Kâğıt Üstünde Canlı Düzenleme</span>"
-				f"<span style='font-size:11px;font-weight:700;color:#475569;'>Paragraflara tıklayıp doğrudan yazabilirsiniz</span>"
-				f"</div>"
-				f"<div class='revir-a4-sheet' style='font-family:{ff_css};font-size:{doc_font_size}pt;text-align:{al_css};'>{''.join(p_nodes)}</div>"
-				f"</div>",
-				unsafe_allow_html=True,
-			)
-		else:
-			inner_h = _docx_to_inner_html(file_path, paras_override=paras, tables_override=tables, appended_paras=st["appended"], default_align=doc_align)
-			raw_pdf_bytes = render_html_body_to_pdf_bytes(inner_h, font_family=doc_font_family, font_size_pt=float(doc_font_size), landscape=False)
-			doc_v = pymupdf.open(stream=raw_pdf_bytes, filetype="pdf")
-			try:
-				n_pgs = max(1, len(doc_v))
-				cur_pg_idx = 0
-				if n_pgs > 1:
-					sel_dp = ui.selectbox("📄 A4 Sayfası", [f"Sayfa {i + 1} / {n_pgs}" for i in range(n_pgs)], index=0, key=f"docx_pg_{fhash}")
-					cur_pg_idx = min(n_pgs - 1, int(sel_dp.split()[1]) - 1)
-				pg_obj = doc_v[cur_pg_idx]
-				pw, ph = float(pg_obj.rect.width), float(pg_obj.rect.height)
-				bg_png = pg_obj.get_pixmap(dpi=135).tobytes("png")
-			finally:
-				doc_v.close()
-			b64_bg = _b64.b64encode(bg_png).decode("ascii")
-			pg_overlays = [ov for ov in overlays if int(ov.get("page") or 0) == cur_pg_idx]
+		with col_prev:
 			_render_interactive_a4_overlay_stage(
-				bg_img_b64=b64_bg,
+				bg_img_b64=_b64.b64encode(bg_png).decode("ascii"),
 				bg_mime="image/png",
 				page_w=pw,
 				page_h=ph,
-				fields=overlays,
-				stage_id=f"a4_stage_docx_{fhash}_{cur_pg_idx}",
+				fields=[ov for ov in overlays if int(ov.get("page") or 0) == cur_pg_idx],
+				stage_id=f"a4_stage_docx_sig_{fhash}_{cur_pg_idx}",
 				sync_key=sync_k,
 				cursor_xp=float(ui.session_state.get(cursor_xp_k, 62.0)),
 				cursor_yp=float(ui.session_state.get(cursor_yp_k, 80.0)),
 				selected_idx=ui.session_state.get(sel_idx_k),
 				show_guides=True,
-				badge_text=f"📄 Word A4 Canlı Sahne · Sayfa {cur_pg_idx + 1} / {n_pgs}",
+				badge_text=f"📄 Word A4 İmza Sahnesi · Sayfa {cur_pg_idx + 1} / {n_pgs}",
 			)
 
 
@@ -3147,75 +3553,93 @@ def _render_xlsx_studio(
 	flash_k: str,
 ) -> None:
 	import base64 as _b64
-	import openpyxl
 	import pymupdf
 
-	wb_m = openpyxl.load_workbook(file_path, read_only=True)
-	sheet_names = list(wb_m.sheetnames)
-	wb_m.close()
+	wb_key = f"xlsx_wb_model_{fhash}"
+	if wb_key not in ui.session_state:
+		ui.session_state[wb_key] = load_xlsx_workbook_model(file_path)
+	wb_model: dict[str, Any] = ui.session_state[wb_key]
+	sheets = wb_model.get("sheets") or []
+	if not sheets:
+		ui.warning("Excel dosyasında çalışma sayfası bulunamadı.")
+		return
 
-	sh1, sh2, sh3, sh4 = ui.columns([1.8, 1.5, 1.1, 1.2])
-	with sh1:
-		sel_sheet = ui.selectbox("📑 Excel Sayfası (Sheet)", sheet_names, index=0, key=f"xlsx_sh_{fhash}")
-	with sh2:
-		xl_ff = ui.selectbox("🔤 Yazı Tipi", FONT_FAMILY_OPTIONS, index=0, key=f"xlsx_ff_{fhash}")
-	with sh3:
-		xl_fs = int(ui.number_input("📏 Punto", min_value=7, max_value=18, value=10, step=1, key=f"xlsx_fs_{fhash}"))
-	with sh4:
-		xl_orient = ui.selectbox("📐 A4 Yönü", ["A4 Yatay", "A4 Dikey"], index=0, key=f"xlsx_orient_{fhash}")
-	is_land = ("Yatay" in xl_orient)
+	act_sh_idx = max(0, min(len(sheets) - 1, int(wb_model.get("active_sheet") or 0)))
+	act_sheet = sheets[act_sh_idx]
+	sel_sheet = str(act_sheet.get("name") or "Sayfa1")
+	sheet_names_badge = " · ".join(str(s.get("name") or "") for s in sheets)
 
-	new_sh_nm = ui.text_input("➕ Yeni Sayfa Adı (Opsiyonel)", placeholder="Boş bırakılırsa seçili sayfa güncellenir", key=f"xlsx_newsh_{fhash}")
-
-	df_key = f"xlsx_studio_df_{fhash}_{sel_sheet}"
-	if df_key not in ui.session_state:
-		ui.session_state[df_key] = _load_xlsx_sheet_df(file_path, sel_sheet)
-	ov_key = f"xlsx_studio_ov_{fhash}_{sel_sheet}"
+	ov_key = f"xlsx_studio_ov_{fhash}"
 	if ov_key not in ui.session_state:
 		ui.session_state[ov_key] = []
-
-	cur_df: pd.DataFrame = ui.session_state[df_key]
 	overlays: list[dict[str, Any]] = ui.session_state[ov_key]
 
-	pw, ph = (842.0, 595.0) if is_land else (595.0, 842.0)
-	ns = f"xlsx_st_{fhash}_{sel_sheet}"
-	cursor_xp_k = f"{ns}_cxp"
-	cursor_yp_k = f"{ns}_cyp"
-	sel_idx_k = f"{ns}_sel_idx"
-	sync_k = f"{ns}_a4_sync"
+	xl_orient = ui.session_state.get(f"xlsx_orient_{fhash}", "A4 Yatay")
+	is_land = ("Yatay" in str(xl_orient))
 
-	raw_sync = ui.text_input("", value="", key=sync_k, label_visibility="collapsed")
-	if raw_sync.strip():
-		changed, picked_idx = _sync_overlay_canvas_edits(overlays, raw_sync)
-		if changed:
-			try:
-				ev_d = json.loads(raw_sync)
-				if ev_d.get("op") == "cursor":
-					ui.session_state[cursor_xp_k] = float(ev_d.get("xp", 70.0))
-					ui.session_state[cursor_yp_k] = float(ev_d.get("yp", 82.0))
-					ui.session_state[f"{ns}_man_xp"] = round(float(ev_d.get("xp", 70.0)), 1)
-					ui.session_state[f"{ns}_man_yp"] = round(float(ev_d.get("yp", 82.0)), 1)
-				elif ev_d.get("op") == "move" and picked_idx is not None:
-					sf = overlays[picked_idx]
-					sf_id = sf["id"]
-					ui.session_state[f"{ns}_sel_x0_{sf_id}"] = round(float(sf["x0"]), 1)
-					ui.session_state[f"{ns}_sel_y0_{sf_id}"] = round(float(sf["y0"]), 1)
-					ui.session_state[f"{ns}_sel_w_{sf_id}"] = round(max(20.0, float(sf["x1"]) - float(sf["x0"])), 1)
-					ui.session_state[f"{ns}_sel_h_{sf_id}"] = round(max(14.0, float(sf["y1"]) - float(sf["y0"])), 1)
-			except Exception:
-				pass
-			if picked_idx is not None:
-				ui.session_state[sel_idx_k] = picked_idx
-		ui.session_state[sync_k] = ""
+	# Ribbon Spreadsheet JS -> Python kayıt / PDF dışa aktarma kanalı
+	grid_sync_k = f"xlsx_ribbon_sync_{fhash}"
+	raw_grid_ev = ui.text_input("", value="", key=grid_sync_k, label_visibility="collapsed")
+	if raw_grid_ev.strip():
+		try:
+			gev = json.loads(raw_grid_ev)
+			if isinstance(gev, dict) and isinstance(gev.get("workbook"), dict):
+				new_wb = gev["workbook"]
+				ui.session_state[wb_key] = new_wb
+				wb_model = new_wb
+				sheets = wb_model.get("sheets") or sheets
+				act_sh_idx = max(0, min(len(sheets) - 1, int(wb_model.get("active_sheet") or 0)))
+				act_sheet = sheets[act_sh_idx]
+				sel_sheet = str(act_sheet.get("name") or "Sayfa1")
+
+				op_xl = str(gev.get("op") or "")
+				copy_stem = str(gev.get("copy_stem") or f"{file_path.stem}_duzenlenmis").strip() or f"{file_path.stem}_duzenlenmis"
+				sig_ovs = [ov for ov in overlays if ov.get("field_type") == "signature"]
+
+				if op_xl == "save_over":
+					save_xlsx_workbook_model(file_path, file_path, wb_model, landscape=is_land, signature_overlays=sig_ovs)
+					ui.session_state[wb_key] = load_xlsx_workbook_model(file_path)
+					ui.session_state[wb_key]["active_sheet"] = act_sh_idx
+					ctx_api["get_or_create_document_cover"](file_path, force=True)
+					ui.session_state[flash_k] = f"✅ `{file_path.name}` (birleştirilmiş hücreler, stiller ve formüller korunarak) kaydedildi!"
+					ui.session_state[grid_sync_k] = ""
+					ui.rerun(scope="fragment")
+				elif op_xl == "save_copy":
+					target_p = _unique_target_path(evrak_dir, copy_stem, ".xlsx")
+					save_xlsx_workbook_model(file_path, target_p, wb_model, landscape=is_land, signature_overlays=sig_ovs)
+					ctx_api["get_or_create_document_cover"](target_p, force=True)
+					ui.session_state[flash_k] = f"✅ `{target_p.name}` Evrak Deposuna yeni Excel dosyası olarak kaydedildi!"
+					ui.session_state[grid_sync_k] = ""
+					ui.rerun(scope="fragment")
+				elif op_xl == "save_pdf":
+					rich_tbl = render_xlsx_sheet_rich_table_html(act_sheet, include_grid_headers=False)
+					xl_inner = f"<h1>{html.escape(file_path.stem)} — {html.escape(sel_sheet)}</h1>{rich_tbl}"
+					pdf_bytes = render_html_body_to_pdf_bytes(
+						xl_inner,
+						font_family="Arial",
+						font_size_pt=10.0,
+						landscape=is_land,
+						margin_pt=26.0,
+						overlays_by_page={0: overlays} if overlays else None,
+					)
+					pdf_target = _unique_target_path(evrak_dir, copy_stem, ".pdf")
+					pdf_target.write_bytes(pdf_bytes)
+					ctx_api["get_or_create_document_cover"](pdf_target, force=True)
+					ui.session_state[flash_k] = f"📑 `{pdf_target.name}` (birleşik hücreler, renkler ve imzalarla) A4 PDF olarak kaydedildi!"
+					ui.session_state[grid_sync_k] = ""
+					ui.rerun(scope="fragment")
+		except Exception as exc:
+			ui.error(f"Excel kayıt hatası: {exc}")
+		ui.session_state[grid_sync_k] = ""
 
 	if is_gai_on:
-		with ui.expander("✨ Gemini AI Excel Tablo Yardımcısı (Veri Girme & Düzenleme)", expanded=False):
+		with ui.expander("✨ Klinik Asistan (AI) Excel Tablo Yardımcısı (Veri Girme & Düzenleme)", expanded=False):
 			x_inst = ui.text_input(
 				"💬 Tabloda ne yapılsın?",
-				placeholder="Örn: Eksik durum hücrelerini sınıflandır | Yeni özet satırı ekle | Seçili öğrenciye göre 1 yeni kayıt satırı ekle",
-				key=f"xlsx_ai_inst_{fhash}_{sel_sheet}",
+				placeholder="Örn: Eksik durum hücrelerini sınıflandır | Alt satıra toplam/özet satırı ekle | Seçili öğrenciye göre 1 yeni kayıt satırı ekle",
+				key=f"xlsx_ai_inst_{fhash}",
 			)
-			if ui.button("✨ Gemini ile Tablo Önerisi Hazırla", type="primary", use_container_width=True, key=f"xlsx_ai_run_{fhash}_{sel_sheet}"):
+			if ui.button("✨ AI ile Tablo Önerisi Hazırla", type="primary", use_container_width=True, key=f"xlsx_ai_run_{fhash}"):
 				if not x_inst.strip():
 					ui.warning("Lütfen bir talimat yazın.")
 				else:
@@ -3225,13 +3649,14 @@ def _render_xlsx_studio(
 							anon_ctx, _, _ = ctx_api["_build_person_anon_bundle"](int(active_person["id"]))
 						except Exception:
 							anon_ctx = ""
+					cur_df = _load_xlsx_sheet_df(file_path, sel_sheet)
 					payload = {
 						"sheet": sel_sheet,
 						"columns": list(cur_df.columns),
 						"rows": cur_df.head(45).to_dict(orient="records"),
 					}
 					school_ctx = f"Okul: {app_cfg.get('school_name', '')} | Hemşire: {app_cfg.get('nurse_name', '')} | Tarih: {date.today().strftime('%d.%m.%Y')}"
-					with ui.spinner("Gemini Excel sayfasını inceliyor..."):
+					with ui.spinner("Klinik Asistan Excel sayfasını inceliyor..."):
 						ok_x, x_res, used_m = gai.assist_office_document_with_gemini(
 							api_key=gai_key,
 							model=gai_model,
@@ -3242,77 +3667,104 @@ def _render_xlsx_studio(
 							anon_student_context=anon_ctx,
 						)
 					if ok_x:
-						ui.session_state[f"xlsx_ai_prop_{fhash}_{sel_sheet}"] = {"res": x_res, "model": used_m}
+						ui.session_state[f"xlsx_ai_prop_{fhash}"] = {"res": x_res, "model": used_m, "columns": list(cur_df.columns)}
 						ui.rerun(scope="fragment")
 					else:
-						ui.error(f"Gemini hatası: {x_res.get('error')}")
+						ui.error(f"AI hatası: {x_res.get('error')}")
 
-			xprop = ui.session_state.get(f"xlsx_ai_prop_{fhash}_{sel_sheet}")
+			xprop = ui.session_state.get(f"xlsx_ai_prop_{fhash}")
 			if isinstance(xprop, dict):
 				xr = xprop["res"]
-				ui.info(f"🤖 **Gemini Önerisi ({xprop['model']}):** {xr.get('explanation', '')}")
+				cols_ref: list[str] = xprop.get("columns") or []
+				ui.info(f"🤖 **AI Önerisi ({xprop['model']}):** {xr.get('explanation', '')}")
 				c_edits = xr.get("cell_edits") or []
 				a_rows = xr.get("append_rows") or []
 				ui.caption(f"Önerilen: **{len(c_edits)}** hücre güncellemesi · **{len(a_rows)}** yeni satır")
 				xa1, xa2 = ui.columns(2)
 				with xa1:
-					if ui.button("✅ Tabloya Uygula", type="primary", use_container_width=True, key=f"xlsx_ai_apply_{fhash}_{sel_sheet}"):
-						df_mod = cur_df.copy()
+					if ui.button("✅ Spreadsheet Izgarasına Uygula", type="primary", use_container_width=True, key=f"xlsx_ai_apply_{fhash}"):
+						cells_dict = act_sheet.setdefault("cells", {})
 						for ce in c_edits:
 							try:
-								ri = int(ce["row_index"])
+								ri = int(ce["row_index"]) + 1  # satır 0 başlık olduğu için +1
 								cn = str(ce["col_name"])
-								if cn in df_mod.columns and 0 <= ri < len(df_mod):
-									df_mod.at[df_mod.index[ri], cn] = str(ce.get("value") or "")
+								if cn in cols_ref:
+									ci = cols_ref.index(cn)
+									val_s = str(ce.get("value") or "")
+									c_entry = cells_dict.setdefault(f"{ri},{ci}", {"v": val_s, "d": val_s, "t": "s"})
+									c_entry["v"] = val_s
+									c_entry["d"] = val_s
 							except Exception:
 								pass
-						if a_rows:
-							extra_rows = []
-							for ar in a_rows:
-								if isinstance(ar, dict):
-									extra_rows.append({c: str(ar.get(c, "")) for c in df_mod.columns})
-							if extra_rows:
-								df_mod = pd.concat([df_mod, pd.DataFrame(extra_rows)], ignore_index=True)
-						ui.session_state[df_key] = df_mod
-						ui.session_state.pop(f"xlsx_ai_prop_{fhash}_{sel_sheet}", None)
-						ui.session_state[flash_k] = "✅ Gemini önerileri Excel tablosuna uygulandı!"
+						if a_rows and cols_ref:
+							max_used = max([0] + [int(k.split(",")[0]) for k, cv in cells_dict.items() if str(cv.get("v") or "").strip()])
+							for add_i, ar in enumerate(a_rows, start=1):
+								if not isinstance(ar, dict):
+									continue
+								tr = max_used + add_i
+								act_sheet["rows"] = max(int(act_sheet.get("rows") or 25), tr + 4)
+								for ci, cn in enumerate(cols_ref):
+									val_s = str(ar.get(cn, "") or "")
+									if val_s:
+										cells_dict[f"{tr},{ci}"] = {"v": val_s, "d": val_s, "t": "s"}
+						ui.session_state.pop(f"xlsx_ai_prop_{fhash}", None)
+						ui.session_state[flash_k] = "✅ AI önerileri yapı koruyucu Excel ızgarasına işlendi!"
 						ui.rerun(scope="fragment")
 				with xa2:
-					if ui.button("✖ İptal", use_container_width=True, key=f"xlsx_ai_dismiss_{fhash}_{sel_sheet}"):
-						ui.session_state.pop(f"xlsx_ai_prop_{fhash}_{sel_sheet}", None)
+					if ui.button("✖ İptal", use_container_width=True, key=f"xlsx_ai_dismiss_{fhash}"):
+						ui.session_state.pop(f"xlsx_ai_prop_{fhash}", None)
 						ui.rerun(scope="fragment")
 
-	xt1, xt2, xt3 = ui.tabs([
-		"📊 Tablo Hücrelerini Düzenle",
-		f"📄 Canlı A4 & PNG İmza Stüdyosu ({len(overlays)})",
-		"💾 Kaydet & PDF İndir",
+	xt_grid, xt_a4 = ui.tabs([
+		f"📗 Excel Şerit Menü & Formül Izgarası ({sheet_names_badge})",
+		f"🖋️ Canlı A4 Sayfa Düzeni & PNG İmza ({len(overlays)})",
 	])
 
-	with xt1:
-		ui.caption("💡 Hücreye tıklayıp doğrudan yazabilirsiniz; `Enter` tuşu bir alt satıra geçer, alttan yeni satır ekleyebilirsiniz.")
-		edited_df = ui.data_editor(
-			cur_df,
-			num_rows="dynamic",
-			use_container_width=True,
-			key=f"xlsx_ed_{fhash}_{sel_sheet}",
+	with xt_grid:
+		markup_xl, script_xl = osuite.build_xlsx_ribbon_editor_widget(
+			widget_id=f"rx_xlsx_editor_{fhash}",
+			sync_key=grid_sync_k,
+			workbook_model=wb_model,
+			default_copy_stem=f"{file_path.stem}_duzenlenmis",
 		)
-		ui.session_state[df_key] = edited_df
+		osuite.emit_office_widget(ui, markup_xl, script_xl)
 
-	with xt2:
-		df_live = ui.session_state[df_key]
-		xl_inner = f"<h1>{html.escape(file_path.stem)} — {html.escape(sel_sheet)}</h1>"
-		if df_live is not None and not df_live.empty:
-			ths = "".join(f"<th>{html.escape(str(c))}</th>" for c in df_live.columns)
-			trs = []
-			for _, r in df_live.head(60).iterrows():
-				cells_html = "".join(
-					"<td>{}</td>".format(html.escape(str(v) if not pd.isna(v) else ""))
-					for v in r.tolist()
-				)
-				trs.append(f"<tr>{cells_html}</tr>")
-			xl_inner += f"<table><thead><tr>{ths}</tr></thead><tbody>{''.join(trs)}</tbody></table>"
-		else:
-			xl_inner += "<p>Sayfa boş.</p>"
+	with xt_a4:
+		ac1, ac2 = ui.columns([1.8, 1.4])
+		with ac1:
+			sh_opts = [str(s.get("name") or f"Sayfa{i+1}") for i, s in enumerate(sheets)]
+			picked_a4_sh = ui.selectbox("📑 A4 Önizlenecek Çalışma Sayfası", sh_opts, index=act_sh_idx, key=f"xlsx_a4_sh_{fhash}")
+			a4_sh_model = next((s for s in sheets if s.get("name") == picked_a4_sh), act_sheet)
+		with ac2:
+			xl_orient = ui.selectbox("📐 A4 Kâğıt Yönü", ["A4 Yatay", "A4 Dikey"], index=0, key=f"xlsx_orient_{fhash}")
+			is_land = ("Yatay" in xl_orient)
+
+		pw, ph = (842.0, 595.0) if is_land else (595.0, 842.0)
+		ns = f"xlsx_st_{fhash}"
+		cursor_xp_k = f"{ns}_cxp"
+		cursor_yp_k = f"{ns}_cyp"
+		sel_idx_k = f"{ns}_sel_idx"
+		sync_k = f"{ns}_a4_sync"
+
+		raw_sync = ui.text_input("", value="", key=sync_k, label_visibility="collapsed")
+		if raw_sync.strip():
+			changed, picked_idx = _sync_overlay_canvas_edits(overlays, raw_sync)
+			if changed:
+				try:
+					ev_d = json.loads(raw_sync)
+					if ev_d.get("op") == "cursor":
+						ui.session_state[cursor_xp_k] = float(ev_d.get("xp", 70.0))
+						ui.session_state[cursor_yp_k] = float(ev_d.get("yp", 82.0))
+						ui.session_state[f"{ns}_man_xp"] = round(float(ev_d.get("xp", 70.0)), 1)
+						ui.session_state[f"{ns}_man_yp"] = round(float(ev_d.get("yp", 82.0)), 1)
+				except Exception:
+					pass
+				if picked_idx is not None:
+					ui.session_state[sel_idx_k] = picked_idx
+			ui.session_state[sync_k] = ""
+
+		rich_tbl_a4 = render_xlsx_sheet_rich_table_html(a4_sh_model, include_grid_headers=False)
+		xl_inner = f"<h1>{html.escape(file_path.stem)} — {html.escape(picked_a4_sh)}</h1>{rich_tbl_a4}"
 
 		c_xl_prev, c_xl_ctrl = ui.columns([1.3, 1.0], gap="large")
 		with c_xl_ctrl:
@@ -3328,8 +3780,23 @@ def _render_xlsx_studio(
 				cursor_yp_k=cursor_yp_k,
 				sel_idx_k=sel_idx_k,
 			)
+			if ui.button("📑 İmzalı Tabloyu A4 PDF Olarak Depoya Kaydet", type="primary", use_container_width=True, key=f"xlsx_a4_sv_pdf_{fhash}"):
+				pdf_bytes = render_html_body_to_pdf_bytes(
+					xl_inner,
+					font_family="Arial",
+					font_size_pt=10.0,
+					landscape=is_land,
+					margin_pt=26.0,
+					overlays_by_page={0: overlays} if overlays else None,
+				)
+				pdf_target = _unique_target_path(evrak_dir, f"{file_path.stem}_{picked_a4_sh}_imzali", ".pdf")
+				pdf_target.write_bytes(pdf_bytes)
+				ctx_api["get_or_create_document_cover"](pdf_target, force=True)
+				ui.session_state[flash_k] = f"📑 İmzalı Excel tablosu `{pdf_target.name}` olarak Evrak Deposuna kaydedildi!"
+				ui.rerun(scope="fragment")
+
 		with c_xl_prev:
-			pdf_xl = render_html_body_to_pdf_bytes(xl_inner, font_family=xl_ff, font_size_pt=float(xl_fs), landscape=is_land, margin_pt=28.0)
+			pdf_xl = render_html_body_to_pdf_bytes(xl_inner, font_family="Arial", font_size_pt=10.0, landscape=is_land, margin_pt=26.0)
 			doc_xl = pymupdf.open(stream=pdf_xl, filetype="pdf")
 			try:
 				bg_png = doc_xl[0].get_pixmap(dpi=130).tobytes("png")
@@ -3341,61 +3808,14 @@ def _render_xlsx_studio(
 				page_w=pw,
 				page_h=ph,
 				fields=overlays,
-				stage_id=f"a4_stage_xlsx_{fhash}_{sel_sheet}",
+				stage_id=f"a4_stage_xlsx_{fhash}_{picked_a4_sh}",
 				sync_key=sync_k,
 				cursor_xp=float(ui.session_state.get(cursor_xp_k, 70.0)),
 				cursor_yp=float(ui.session_state.get(cursor_yp_k, 82.0)),
 				selected_idx=ui.session_state.get(sel_idx_k),
 				show_guides=True,
-				badge_text=f"📊 Excel {xl_orient} · Sayfa 1",
+				badge_text=f"📊 Excel {xl_orient} · {picked_a4_sh}",
 			)
-
-	with xt3:
-		edited_df = ui.session_state[df_key]
-		sig_ovs = [ov for ov in overlays if ov.get("field_type") == "signature"]
-		new_stem = ui.text_input("Farklı Kaydet Dosya Adı", value=f"{file_path.stem}_duzenlenmis", key=f"xlsx_sv_stem_{fhash}")
-		sv1, sv2 = ui.columns(2)
-		with sv1:
-			if ui.button("💾 Mevcut Excel Dosyasının Üzerine Kaydet", type="primary", use_container_width=True, key=f"xlsx_sv_over_{fhash}"):
-				_save_xlsx_sheet_df(
-					file_path, file_path, sel_sheet, edited_df, new_sheet_title=new_sh_nm,
-					font_family=xl_ff, font_size_pt=float(xl_fs), landscape=is_land, signature_overlays=sig_ovs,
-				)
-				ctx_api["get_or_create_document_cover"](file_path, force=True)
-				ui.session_state[flash_k] = f"✅ `{file_path.name}` ({new_sh_nm.strip() or sel_sheet}) kaydedildi!"
-				ui.rerun(scope="fragment")
-		with sv2:
-			if ui.button("📊 Yeni Kopya Olarak Depoya Kaydet (.xlsx)", type="secondary", use_container_width=True, key=f"xlsx_sv_copy_{fhash}"):
-				target_p = _unique_target_path(evrak_dir, new_stem, ".xlsx")
-				_save_xlsx_sheet_df(
-					file_path, target_p, sel_sheet, edited_df, new_sheet_title=new_sh_nm,
-					font_family=xl_ff, font_size_pt=float(xl_fs), landscape=is_land, signature_overlays=sig_ovs,
-				)
-				ctx_api["get_or_create_document_cover"](target_p, force=True)
-				ui.session_state[flash_k] = f"✅ `{target_p.name}` Evrak Deposuna kaydedildi!"
-				ui.rerun(scope="fragment")
-
-		if ui.button("📑 Tablo & İmzaları A4 PDF Olarak Kaydet (.pdf)", type="primary", use_container_width=True, key=f"xlsx_sv_pdf_{fhash}"):
-			xl_inner = f"<h1>{html.escape(file_path.stem)} — {html.escape(sel_sheet)}</h1>"
-			if edited_df is not None and not edited_df.empty:
-				ths = "".join(f"<th>{html.escape(str(c))}</th>" for c in edited_df.columns)
-				trs = []
-				for _, r in edited_df.head(150).iterrows():
-					cells_html = "".join(
-						"<td>{}</td>".format(html.escape(str(v) if not pd.isna(v) else ""))
-						for v in r.tolist()
-					)
-					trs.append(f"<tr>{cells_html}</tr>")
-				xl_inner += f"<table><thead><tr>{ths}</tr></thead><tbody>{''.join(trs)}</tbody></table>"
-			pdf_bytes = render_html_body_to_pdf_bytes(
-				xl_inner, font_family=xl_ff, font_size_pt=float(xl_fs), landscape=is_land, margin_pt=28.0,
-				overlays_by_page={0: overlays} if overlays else None,
-			)
-			pdf_target = _unique_target_path(evrak_dir, new_stem, ".pdf")
-			pdf_target.write_bytes(pdf_bytes)
-			ctx_api["get_or_create_document_cover"](pdf_target, force=True)
-			ui.session_state[flash_k] = f"📑 İmzalı Excel tablosu `{pdf_target.name}` olarak A4 PDF kaydedildi!"
-			ui.rerun(scope="fragment")
 
 
 def _render_image_studio(
@@ -3513,10 +3933,128 @@ def _render_image_studio(
 		)
 
 
+def _render_pptx_studio(
+	file_path: Path,
+	fhash: str,
+	evrak_dir: Path,
+	ctx_api: dict[str, Any],
+	app_cfg: dict[str, str],
+	active_person: dict[str, Any] | None,
+	is_gai_on: bool,
+	gai_key: str,
+	gai_model: str,
+	flash_k: str,
+) -> None:
+	st_key = f"pptx_studio_model_{fhash}"
+	if st_key not in ui.session_state:
+		ui.session_state[st_key] = load_pptx_presentation_model(file_path)
+	prs_model: dict[str, Any] = ui.session_state[st_key]
+
+	pp_sync_k = f"pptx_ribbon_sync_{fhash}"
+	raw_pp_ev = ui.text_input("", value="", key=pp_sync_k, label_visibility="collapsed")
+	if raw_pp_ev.strip():
+		try:
+			pev = json.loads(raw_pp_ev)
+			if isinstance(pev, dict) and isinstance(pev.get("prs_model"), dict):
+				new_prs = pev["prs_model"]
+				ui.session_state[st_key] = new_prs
+				prs_model = new_prs
+				op_p = str(pev.get("op") or "")
+				copy_stem = str(pev.get("copy_stem") or f"{file_path.stem}_duzenlenmis").strip() or f"{file_path.stem}_duzenlenmis"
+
+				if op_p == "save_over":
+					save_pptx_presentation_model(file_path, file_path, prs_model)
+					ctx_api["get_or_create_document_cover"](file_path, force=True)
+					ui.session_state[flash_k] = f"✅ `{file_path.name}` ({len(prs_model.get('slides') or [])} slayt) başarıyla güncellendi!"
+					ui.session_state[pp_sync_k] = ""
+					ui.rerun(scope="fragment")
+				elif op_p == "save_copy":
+					target_p = _unique_target_path(evrak_dir, copy_stem, ".pptx")
+					save_pptx_presentation_model(file_path, target_p, prs_model)
+					ctx_api["get_or_create_document_cover"](target_p, force=True)
+					ui.session_state[flash_k] = f"✅ `{target_p.name}` Evrak Deposuna yeni PowerPoint sunumu olarak kaydedildi!"
+					ui.session_state[pp_sync_k] = ""
+					ui.rerun(scope="fragment")
+				elif op_p == "save_pdf":
+					pdf_bytes = export_pptx_model_to_pdf_bytes(prs_model, unicode_font_finder=find_unicode_ttf_font)
+					pdf_target = _unique_target_path(evrak_dir, copy_stem, ".pdf")
+					pdf_target.write_bytes(pdf_bytes)
+					ctx_api["get_or_create_document_cover"](pdf_target, force=True)
+					ui.session_state[flash_k] = f"📑 Sunumun tüm slaytları `{pdf_target.name}` olarak çok sayfalı PDF kaydedildi!"
+					ui.session_state[pp_sync_k] = ""
+					ui.rerun(scope="fragment")
+		except Exception as exc:
+			ui.error(f"PowerPoint kayıt hatası: {exc}")
+		ui.session_state[pp_sync_k] = ""
+
+	saved_sigs = list_saved_signatures(evrak_dir)
+	markup_pp, script_pp = osuite.build_pptx_ribbon_studio_widget(
+		widget_id=f"rx_pptx_studio_{fhash}",
+		sync_key=pp_sync_k,
+		prs_model=prs_model,
+		default_copy_stem=f"{file_path.stem}_sunum",
+		saved_signatures=saved_sigs,
+	)
+	osuite.emit_office_widget(ui, markup_pp, script_pp)
+
+
+def _render_legacy_office_studio(
+	file_path: Path,
+	fhash: str,
+	evrak_dir: Path,
+	ctx_api: dict[str, Any],
+	redir_k: str,
+	flash_k: str,
+	err_k: str,
+) -> None:
+	ext = file_path.suffix.lower()
+	modern_map = {".doc": ".docx (Word)", ".xls": ".xlsx (Excel)", ".ppt": ".pptx (PowerPoint)"}
+	target_lbl = modern_map.get(ext, "Modern Office")
+	sys_lbl = get_office_app_button_label(ext)
+
+	with ui.container(border=True):
+		ui.markdown(f"#### 🔄 Eski Office Formatı Algılandı (`{file_path.name}`)")
+		ui.caption(
+			f"Bu dosya eski **`{ext}`** biçimindedir. Uygulama içi Şerit Menü (Ribbon) WYSIWYG editöründe düzenlemek için "
+			f"tek tıkla modern **`{target_lbl}`** biçimine dönüştürebilir (orijinal dosyanız korunur) veya doğrudan masaüstü **{sys_lbl}** ile açabilirsiniz."
+		)
+		if ext == ".xls":
+			hdrs, rws = try_extract_legacy_xls_preview_rows(file_path, max_rows=15)
+			if hdrs:
+				ui.dataframe(pd.DataFrame(rws, columns=[h or f"Sütun {i+1}" for i, h in enumerate(hdrs)]), use_container_width=True, height=220)
+
+		c1, c2 = ui.columns(2)
+		with c1:
+			if ui.button(f"✨ `{target_lbl}` Formatına Dönüştür ve Stüdyoda Aç", type="primary", use_container_width=True, key=f"legacy_conv_btn_{fhash}"):
+				ok_c, new_p, msg_c = convert_legacy_office_to_modern(file_path, evrak_dir, _unique_target_path)
+				if ok_c and new_p is not None and new_p.exists():
+					ctx_api["get_or_create_document_cover"](new_p, force=True)
+					ui.session_state[redir_k] = new_p
+					new_fh = sha256(str(new_p.name).encode("utf-8")).hexdigest()[:10]
+					ui.session_state[f"studio_flash_{new_fh}"] = msg_c
+					ui.rerun(scope="fragment")
+				else:
+					ui.session_state[err_k] = msg_c
+					ui.rerun(scope="fragment")
+		with c2:
+			if ui.button(sys_lbl, type="secondary", use_container_width=True, key=f"legacy_sys_open_{fhash}"):
+				res_o = open_evrak_in_system_app(
+					evrak_dir,
+					file_path.name,
+					cover_callback=lambda p: ctx_api["get_or_create_document_cover"](p, force=True),
+				)
+				if res_o.get("ok"):
+					ui.session_state[flash_k] = f"💻 `{file_path.name}` masaüstü uygulamasında açıldı."
+				else:
+					ui.session_state[err_k] = str(res_o.get("error") or "Açılamadı.")
+				ui.rerun(scope="fragment")
+
+
 def _render_text_studio(file_path: Path, fhash: str, evrak_dir: Path, ctx_api: dict[str, Any], flash_k: str) -> None:
 	raw_txt = file_path.read_text(encoding="utf-8", errors="replace")
 	edited = ui.text_area("📝 Dosya İçeriği", value=raw_txt, height=380, key=f"txt_ed_{fhash}")
 	if ui.button("💾 Değişiklikleri Kaydet", type="primary", use_container_width=True, key=f"txt_sv_{fhash}"):
+		create_document_version_backup(file_path, evrak_dir, reason="save")
 		file_path.write_text(edited or "", encoding="utf-8")
 		ctx_api["get_or_create_document_cover"](file_path, force=True)
 		ui.session_state[flash_k] = f"✅ `{file_path.name}` kaydedildi!"
@@ -3529,8 +4067,10 @@ def create_new_office_document_in_depot(
 	title: str,
 	app_cfg: dict[str, str],
 ) -> Path:
-	"""Evrak deposunda sıfırdan temiz bir Word (.docx) veya Excel (.xlsx) belgesi oluşturur."""
+	"""Evrak deposunda sıfırdan temiz bir Word (.docx), Excel (.xlsx) veya PowerPoint (.pptx) belgesi oluşturur."""
 	evrak_dir.mkdir(parents=True, exist_ok=True)
+	if doc_kind == "pptx":
+		return osuite.create_new_pptx_in_depot(evrak_dir, title, app_cfg, _unique_target_path)
 	school_nm = str(app_cfg.get("school_name") or "Okul Reviri")
 	nurse_nm = str(app_cfg.get("nurse_name") or "Okul Revir Sorumlusu")
 	today_tr = date.today().strftime("%d.%m.%Y")
@@ -4066,7 +4606,7 @@ def render_smart_document_importer_dialog(ctx_api: dict[str, Any], initial_file_
 		ui.info(f"📄 **Seçili Depo Belgesi:** `{src_name}`")
 	else:
 		evrak_dir: Path = ctx_api["EVRAKLAR_DIR"]
-		depot_files = sorted([f for f in evrak_dir.iterdir() if f.is_file() and not f.name.startswith(".")], key=lambda x: x.stat().st_mtime, reverse=True) if evrak_dir.exists() else []
+		depot_files = sorted([f for f in evrak_dir.iterdir() if f.is_file() and not is_ignored_depot_filename(f.name)], key=lambda x: x.stat().st_mtime, reverse=True) if evrak_dir.exists() else []
 		s_c1, s_c2 = ui.columns([1.4, 1.2])
 		with s_c1:
 			up_f = ui.file_uploader(

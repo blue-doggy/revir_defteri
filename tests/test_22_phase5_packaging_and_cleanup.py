@@ -49,6 +49,7 @@ class TestPhase5PackagingAndCleanup(unittest.TestCase):
             "gemini_assistant",
             "insulin_diabetes",
             "document_studio",
+            "office_suite",
             "school_calendar",
             "cafeteria",
             "food_library_service",
