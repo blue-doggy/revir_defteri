@@ -39,6 +39,7 @@ import infirmary_supply as invsup
 import media_player as mplayer
 import screening_import as simport
 import omaha_care as ocare
+import onboarding_wizard as obwiz
 
 LOGGER = logging.getLogger(__name__)
 
@@ -143,7 +144,7 @@ def _resolve_bundled_asset(rel_name: str) -> Path:
 	return (Path(meipass_raw) if meipass_raw else _BUNDLE_DIR) / rel_name
 
 
-_DEFAULT_APP_VERSION = "1.71.0"
+_DEFAULT_APP_VERSION = "1.72.0"
 
 CLINICAL_SUPPORT_NOTICES: dict[str, str] = ui.CLINICAL_SUPPORT_NOTICES
 
@@ -364,6 +365,11 @@ DEFAULT_APP_SETTINGS: dict[str, str] = {
 	"dorm_default_block_name": "A Blok",
 	"dorm_default_shift_label": "17:00 - 08:00 Gece Nöbeti",
 	"depot_default_view_layout": "Orta Kartlar (4'lü Izgara)",
+	"onboarding_completed": "0",
+	"onboarding_dismissed": "0",
+	"onboarding_started": "0",
+	"onboarding_period_configured": "0",
+	"onboarding_completed_at": "",
 }
 
 INCIDENT_LOCATIONS = [
@@ -1092,6 +1098,11 @@ GLOBAL_SHARED_SETTING_KEYS: frozenset[str] = frozenset({
 	"auto_backup_max_count",
 	"auto_backup_before_restore",
 	"depot_default_view_layout",
+	"onboarding_completed",
+	"onboarding_dismissed",
+	"onboarding_started",
+	"onboarding_period_configured",
+	"onboarding_completed_at",
 })
 
 
@@ -20594,6 +20605,24 @@ def render_overview() -> None:
 		).fetchone()
 
 	ui.markdown(f"## 📊 Revir Genel Durumu ve Göstergeler ({active_ay['name']})")
+	_ob_ov_flash = ui.session_state.pop("_onboarding_flash_banner", None)
+	if _ob_ov_flash:
+		ui.success(_ob_ov_flash)
+	_ob_ov_status = obwiz.get_onboarding_status(_build_onboarding_wizard_hooks())
+	if not _ob_ov_status["completed"] and _ob_ov_status["is_fresh_install"]:
+		with ui.container(border=True):
+			_ob_c1, _ob_c2, _ob_c3 = ui.columns([2.4, 1.1, 0.9], vertical_alignment="center")
+			with _ob_c1:
+				ui.markdown(
+					"👋 **İlk Kurulum Bekliyor:** Kurum/müdür/hemşire bilgilerinizi, Gemini API anahtarınızı, "
+					"dönem takviminizi ve e-Okul sınıf/öğrenci PDF'nizi tek pencereden hızlıca ayarlayabilirsiniz."
+				)
+			with _ob_c2:
+				if ui.button("🚀 Hızlı Kurulum Sihirbazını Aç", type="primary", use_container_width=True, key="btn_ov_open_onboarding"):
+					open_onboarding_wizard_dialog()
+			with _ob_c3:
+				if ui.button("📦 Yedekten Kur", type="secondary", use_container_width=True, key="btn_ov_open_onboarding_bkp"):
+					open_onboarding_wizard_dialog(initial_step=1, open_backup_panel=True)
 	_render_layout_canvas_anchor()
 	if is_section_visible("overview_stats"):
 		_render_layout_widget_marker("overview_stats")
@@ -36153,8 +36182,66 @@ def run_system_health_and_integrity_check(*, repair_orphans: bool = False) -> di
 	}
 
 
+def _build_onboarding_wizard_hooks() -> dict[str, Any]:
+	return {
+		"app_dir": APP_DIR,
+		"connect_db": connect_db,
+		"get_current_db_path": get_current_db_path,
+		"get_app_settings": get_app_settings,
+		"save_app_settings": save_app_settings,
+		"clear_all_data_caches": clear_all_data_caches,
+		"sync_nurse_and_principal_everywhere": sync_nurse_and_principal_everywhere,
+		"country_options": COUNTRY_OPTIONS,
+		"get_tr_provinces": get_tr_provinces,
+		"get_tr_districts": get_tr_districts,
+		"get_tr_villages": get_tr_villages,
+		"resolve_bundled_asset": _resolve_bundled_asset,
+		"render_gemini_api_guide_a4_html": _render_gemini_api_guide_a4_html,
+		"get_active_gemini_config": _get_active_gemini_config,
+		"sync_floating_chat_ui": _sync_floating_chat_ui,
+		"get_active_academic_year": get_active_academic_year,
+		"get_all_academic_years": get_all_academic_years,
+		"create_academic_year": create_academic_year,
+		"update_academic_year": update_academic_year,
+		"set_active_academic_year": set_active_academic_year,
+		"get_all_class_templates": get_all_class_templates,
+		"apply_class_template": apply_class_template,
+		"parse_eokul_dob_and_age_data": parse_eokul_dob_and_age_data,
+		"import_eokul_classes_and_students": import_eokul_classes_and_students,
+		"make_eokul_dogum_ve_yas_template": make_eokul_dogum_ve_yas_template,
+		"list_auto_backups": list_auto_backups,
+		"restore_auto_backup_file": restore_auto_backup_file,
+		"restore_full_system_backup_zip_bytes": restore_full_system_backup_zip_bytes,
+		"restore_sqlite_database_safely": restore_sqlite_database_safely,
+	}
+
+
+@ui.dialog(
+	"🚀 İlk Kurulum ve Hızlı Başlangıç Sihirbazı",
+	width="large",
+	on_dismiss=obwiz.on_onboarding_dialog_dismiss,
+)
+def open_onboarding_wizard_dialog(initial_step: int | None = None, open_backup_panel: bool = False) -> None:
+	if initial_step is not None:
+		ui.session_state["ob_wizard_step"] = max(1, min(4, int(initial_step)))
+	if open_backup_panel:
+		ui.session_state["ob_show_backup_restore"] = True
+	obwiz.render_onboarding_wizard_body(_build_onboarding_wizard_hooks())
+
+
 def render_settings() -> None:
-	ui.markdown("## ⚙️ Sistem Ayarları")
+	hdr_c1, hdr_c2, hdr_c3 = ui.columns([2.35, 1.15, 0.85], vertical_alignment="center")
+	with hdr_c1:
+		ui.markdown("## ⚙️ Sistem Ayarları")
+	with hdr_c2:
+		if ui.button("🚀 Hızlı Kurulum Sihirbazı", type="primary", use_container_width=True, key="btn_cfg_open_onboarding"):
+			open_onboarding_wizard_dialog()
+	with hdr_c3:
+		if ui.button("📦 Yedekten Kur", type="secondary", use_container_width=True, key="btn_cfg_open_onboarding_bkp"):
+			open_onboarding_wizard_dialog(initial_step=1, open_backup_panel=True)
+	_ob_cfg_flash = ui.session_state.pop("_onboarding_flash_banner", None)
+	if _ob_cfg_flash:
+		ui.success(_ob_cfg_flash)
 	current_cfg = get_app_settings()
 
 	# Üst Sistem Sağlık & Durum Panosu
@@ -37992,6 +38079,7 @@ def _handle_cmd_search(query: str) -> list[dict[str, Any]]:
 	# 1. Hızlı İşlemler
 	_cmd_ai_on, _cmd_ai_key, _cmd_ai_model = _get_active_gemini_config()
 	quick_cmds = [
+		{"group": "⚡ Hızlı İşlemler", "kind": "onboarding_wizard", "value": "", "icon": "🚀", "title": "İlk Kurulum & Hızlı Başlangıç Sihirbazı", "subtitle": "Kurum/müdür/hemşire, il/ilçe, Gemini API PDF kılavuzu, dönem, e-Okul PDF ve yedekten kurulum", "tag": "Kurulum"},
 		{"group": "⚡ Hızlı İşlemler", "kind": "page", "value": "🩺 Revir Kaydı", "icon": "🩺", "title": "Yeni Revir Kaydı Aç", "subtitle": "Öğrenci veya yetişkin revir başvurusu kaydet (Alt+V)", "tag": "Sayfa"},
 		{"group": "⚡ Hızlı İşlemler", "kind": "page", "value": "💉 İnsülin & Diyabet Yönetimi", "icon": "💉", "title": "İnsülin Dozu Hesapla & Yemek Menüsü", "subtitle": "Bolus hesaplayıcı ve aylık okul yemek menüsü yönetimi", "tag": "Diyabet"},
 		{"group": "⚡ Hızlı İşlemler", "kind": "page", "value": "🍽️ Yemekhane Yönetimi", "icon": "🍽️", "title": "Yemekhane Yönetimi (Menü, Gider & Kasa)", "subtitle": "Yemekler bankası, iş günü menü planı, A4 çıktı, fatura/gider ve kasa takibi", "tag": "Yemekhane"},
@@ -38167,6 +38255,8 @@ def _handle_cmd_exec(item: dict[str, Any]) -> None:
 		open_new_profile_dialog(str(val or "Öğrenci"))
 	elif kind == "class_mgr":
 		open_class_manager_dialog()
+	elif kind == "onboarding_wizard":
+		open_onboarding_wizard_dialog()
 	elif kind == "smart_doc_import":
 		open_smart_document_importer_dialog()
 	elif kind == "toggle_kvkk":
@@ -38594,6 +38684,9 @@ def main() -> None:
 			ui.error(f"“{page_clean}” sayfası açılamadı. Lütfen gezinme menüsünden başka bir sayfa seçin.")
 		else:
 			renderer()
+
+	if obwiz.should_auto_open_onboarding(_build_onboarding_wizard_hooks()):
+		open_onboarding_wizard_dialog()
 
 
 if __name__ == "__main__":

@@ -59,6 +59,7 @@ class TestPhase5PackagingAndCleanup(unittest.TestCase):
             "media_player",
             "screening_import",
             "omaha_care",
+            "onboarding_wizard",
         )
         for mod_name in required_modules:
             self.assertIn(f"{mod_name}.py", spec_src, f"{mod_name}.py datas listesinde olmalı")

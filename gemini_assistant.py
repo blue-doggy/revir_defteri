@@ -1987,9 +1987,10 @@ def parse_classes_and_students_with_gemini(
 	file_bytes: bytes | None = None,
 	file_name: str = "",
 	existing_classes: list[str] | None = None,
+	school_name: str = "",
 ) -> tuple[bool, dict[str, Any], str]:
 	"""
-	Serbest Türkçe talimattan veya yüklenen okul şube/öğrenci listesinden (PDF, Word, Excel, CSV, fotoğraf)
+	Serbest Türkçe talimattan, okul adından veya yüklenen okul şube/öğrenci listesinden (PDF, Word, Excel, CSV, fotoğraf)
 	oluşturulacak sınıfları ve (varsa) öğrencileri yapılandırılmış JSON olarak çıkarır.
 	"""
 	inline_files: list[tuple[bytes, str]] = []
@@ -2002,10 +2003,16 @@ def parse_classes_and_students_with_gemini(
 			extracted_txt = txt_blk[:14000]
 
 	cls_str = ", ".join((existing_classes or [])[:40]) or "Henüz sınıf yok"
-	prompt = f"""Okul reviri yönetim yazılımı için aşağıdaki talimat ve/veya belgeden oluşturulacak okul sınıflarını/şubelerini ve (varsa) öğrenci listesini çıkar.
+	sch_line = f"\n[OKUL / KURUM ADI]: {school_name.strip()}" if school_name and school_name.strip() else ""
+	default_inst = (
+		"Ekli belgedeki tüm sınıfları, sınıf öğretmenlerini ve varsa öğrenci listesini çıkar."
+		if (file_bytes and file_name)
+		else "Okul adına ve kademesine (İlkokul 1-4 + Anasınıfı, Ortaokul 5-8, Lise 9-12, Anaokulu) uygun standart şube yapısını öner."
+	)
+	prompt = f"""Okul reviri yönetim yazılımı için aşağıdaki talimat ve/veya belgeden oluşturulacak okul sınıflarını/şubelerini ve (varsa) öğrenci listesini çıkar.{sch_line}
 
 [MEVCUT SINIFLAR]: {cls_str}
-[KULLANICI TALİMATI]: {instruction_text or 'Ekli belgedeki tüm sınıfları, sınıf öğretmenlerini ve varsa öğrenci listesini çıkar.'}
+[KULLANICI TALİMATI]: {instruction_text.strip() or default_inst}
 {('[BELGE İÇERİĞİ]: ' + extracted_txt) if extracted_txt else ''}
 
 SADECE aşağıdaki JSON şemasını döndür (başka metin yazma):
@@ -4003,24 +4010,29 @@ def generate_meb_academic_calendar_dates_with_ai(
 	model: str,
 	academic_year_name: str,
 	custom_note: str = "",
+	school_name: str = "",
 ) -> tuple[bool, dict[str, str], str]:
 	"""
 	Seçilen eğitim öğretim yılı (örn. '2025-2026', '2026-2027') için T.C. Millî Eğitim Bakanlığı (MEB)
 	çalışma takvimine uygun okul açılış, 1. dönem ara tatili, yarıyıl (sömestr / 15 tatil),
-	2. dönem ara tatili ve okul kapanış tarihlerini Gemini AI ile YYYY-MM-DD biçiminde üretir.
+	2. dönem ara tatili, okul kapanış tarihlerini ve okul kademesine göre önerilen mezuniyet sınıf seviyesini
+	Gemini AI ile YYYY-MM-DD biçiminde üretir.
 	"""
 	ay_clean = (academic_year_name or "").strip() or "2026-2027"
+	sch_ctx = f"\n[OKUL / KURUM ADI]: {school_name.strip()}" if school_name and school_name.strip() else ""
 	extra_line = f"\n[EK NOT / TALİMAT]: {custom_note.strip()}" if custom_note and custom_note.strip() else ""
 	prompt = f"""T.C. Millî Eğitim Bakanlığı (MEB) resmi iş takvimi kurallarına göre '{ay_clean}' eğitim öğretim yılı için:
 - Okulların açılış (1. dönem başlangıç) tarihi (Eylül ayının 2. Pazartesi günü),
 - 1. Dönem Ara Tatili başlangıç ve bitiş tarihleri (Kasım ayının 2. haftası, Pazartesi - Cuma),
 - Yarıyıl Tatili (Sömestr / 15 Tatil) başlangıç ve bitiş tarihleri (Ocak ayının son iki haftası, Pazartesi - 2. Cuma),
 - 2. Dönem Ara Tatili başlangıç ve bitiş tarihleri (Nisan ayının 1. veya 2. haftası ya da Ramazan Bayramı haftası, Pazartesi - Cuma),
-- Okulların kapanış (2. dönem bitiş / karne) tarihi (Haziran ayının 3. Cuma günü)
-bilgilerini hesapla.{extra_line}
+- Okulların kapanış (2. dönem bitiş / karne) tarihi (Haziran ayının 3. Cuma günü),
+- Okul adına veya talimata göre mezuniyet sınıf kademesi (İlkokul/Anaokulu ise 4, Ortaokul/İmam Hatip Ortaokulu ise 8, Lise/Meslek Lisesi/Anadolu Lisesi/Fen Lisesi ise 12)
+bilgilerini hesapla.{sch_ctx}{extra_line}
 
 SADECE aşağıdaki JSON şemasını döndür (tüm tarihler YYYY-MM-DD biçiminde olmalı):
 {{
+  "academic_year_name": "{ay_clean}",
   "start_date": "YYYY-MM-DD",
   "break1_start": "YYYY-MM-DD",
   "break1_end": "YYYY-MM-DD",
@@ -4029,6 +4041,7 @@ SADECE aşağıdaki JSON şemasını döndür (tüm tarihler YYYY-MM-DD biçimin
   "break2_start": "YYYY-MM-DD",
   "break2_end": "YYYY-MM-DD",
   "end_date": "YYYY-MM-DD",
+  "graduation_grade": "4 veya 8 veya 12",
   "summary": "MEB {ay_clean} eğitim öğretim yılı çalışma takvimi özeti"
 }}"""
 
@@ -4065,6 +4078,12 @@ SADECE aşağıdaki JSON şemasını döndür (tüm tarihler YYYY-MM-DD biçimin
 		if not re.match(r"^\d{4}-\d{2}-\d{2}$", v):
 			return False, {"error": f"Geçersiz veya eksik tarih alanı: {k}"}, used_m
 		out[k] = v
+	grad_raw = re.sub(r"[^\d]", "", str(parsed.get("graduation_grade") or ""))
+	if grad_raw in {"4", "8", "12"}:
+		out["graduation_grade"] = grad_raw
+	ay_out = str(parsed.get("academic_year_name") or ay_clean).strip()
+	if ay_out:
+		out["academic_year_name"] = ay_out
 	out["summary"] = str(parsed.get("summary") or f"{ay_clean} MEB eğitim öğretim yılı takvim tarihleri hazırlandı.").strip()
 	return True, out, used_m
 
